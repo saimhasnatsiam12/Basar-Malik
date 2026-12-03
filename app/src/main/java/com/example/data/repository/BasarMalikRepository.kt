@@ -421,6 +421,78 @@ class BasarMalikRepository(
         prefs.setLoggedInUserId(null)
     }
 
+    suspend fun linkLocalBuildingToServer(adminPassword: String): AuthResult {
+        val remoteApi = getRemoteApiOnly()
+            ?: return AuthResult.Error("CONNECT_SERVER_FOR_MULTI_PHONE")
+        val admin = userDao.getAdmin()
+            ?: return AuthResult.Error("INVALID_CREDENTIALS")
+        if (adminPassword.length < 4) {
+            return AuthResult.Error("SHORT_PASSWORD")
+        }
+        val localProfile = buildingDao.getProfile()
+
+        return withContext(Dispatchers.IO) {
+            try {
+                val authRes = try {
+                    remoteApi.setupAdmin(
+                        SetupAdminRequest(
+                            building_name = localProfile?.buildingName?.ifBlank { "Basar Malik" } ?: "Basar Malik",
+                            full_name = admin.fullName,
+                            phone = admin.phone,
+                            password = adminPassword
+                        )
+                    )
+                } catch (setupErr: Exception) {
+                    val detail = BackendApiService.extractErrorDetail(setupErr)
+                    if (detail.contains("already registered", ignoreCase = true)) {
+                        remoteApi.login(LoginRequest(phone = admin.phone, password = adminPassword))
+                    } else {
+                        throw setupErr
+                    }
+                }
+
+                prefs.setSession(authRes.user.id, authRes.access_token)
+                val bearer = "Bearer ${authRes.access_token}"
+
+                // Push locally configured payment numbers if present and server doesn't have them yet
+                if (localProfile != null) {
+                    val hasLocalPayments = localProfile.bkashNumber.isNotBlank() ||
+                        localProfile.nagadNumber.isNotBlank() ||
+                        localProfile.rocketNumber.isNotBlank() ||
+                        localProfile.bankDetails.isNotBlank()
+                    val serverEmpty = authRes.building.bkash_number.isBlank() &&
+                        authRes.building.nagad_number.isBlank() &&
+                        authRes.building.rocket_number.isBlank() &&
+                        authRes.building.bank_details.isBlank()
+                    if (hasLocalPayments && serverEmpty) {
+                        runCatching {
+                            remoteApi.updatePaymentAccounts(
+                                bearer,
+                                PaymentAccountsRequest(
+                                    building_name = localProfile.buildingName.ifBlank { null },
+                                    bkash_number = localProfile.bkashNumber,
+                                    bkash_type = localProfile.bkashType.ifBlank { "Personal" },
+                                    nagad_number = localProfile.nagadNumber,
+                                    nagad_type = localProfile.nagadType.ifBlank { "Personal" },
+                                    rocket_number = localProfile.rocketNumber,
+                                    rocket_type = localProfile.rocketType.ifBlank { "Personal" },
+                                    bank_details = localProfile.bankDetails
+                                )
+                            )
+                        }
+                    }
+                }
+
+                val snapshot = remoteApi.getSyncState(bearer)
+                applySnapshotToRoom(snapshot)
+                val syncedAdmin = userDao.getById(authRes.user.id) ?: admin.copy(id = authRes.user.id)
+                AuthResult.Success(syncedAdmin)
+            } catch (err: Exception) {
+                AuthResult.Error(BackendApiService.extractErrorDetail(err))
+            }
+        }
+    }
+
     // --- Payment Accounts (bKash, Nagad, Rocket, Bank) ---
 
     suspend fun updatePaymentAccounts(

@@ -76,7 +76,10 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.i18n.AppLanguage
 import com.example.i18n.AppStrings
+import com.example.qr.QrConnectMode
+import com.example.qr.QrInviteHelper
 import com.example.ui.components.LanguageTogglePill
+import com.example.ui.components.QrScannerDialog
 
 private enum class AuthModeTab {
     SIGN_IN,
@@ -95,6 +98,7 @@ fun AuthHeroScreen(
     authError: String?,
     onToggleLanguage: () -> Unit,
     onSaveBackendUrl: (String, ((Boolean) -> Unit)?) -> Unit,
+    onApplyQrServerUrl: (String) -> Unit,
     onSetupAdmin: (fullName: String, phone: String, password: String, buildingName: String) -> Unit,
     onJoinMember: (
         inviteCode: String,
@@ -119,6 +123,8 @@ fun AuthHeroScreen(
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var showServerDialog by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
+    var qrBannerMessage by remember { mutableStateOf<String?>(null) }
 
     val isServerConfigured = backendUrl.isNotBlank()
 
@@ -266,7 +272,41 @@ fun AuthHeroScreen(
                     }
                 }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(8.dp))
+
+                OutlinedButton(
+                    onClick = {
+                        onClearError()
+                        qrBannerMessage = null
+                        showQrScanner = true
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("auth_scan_qr_button")
+                ) {
+                    Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(strings.scanQrBtn, fontWeight = FontWeight.SemiBold)
+                }
+
+                if (!qrBannerMessage.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFFDCFCE7),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = qrBannerMessage!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF166534),
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
 
                 // 3-way mode selector: Sign In | Admin | Join Member
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -341,6 +381,22 @@ fun AuthHeroScreen(
 
                 Spacer(Modifier.height(16.dp))
 
+                if (mode == AuthModeTab.CREATE_ADMIN && !isServerConfigured) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFFFEF3C7),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = strings.adminOfflineModeNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF92400E),
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+
                 if (mode == AuthModeTab.CREATE_ADMIN) {
                     OutlinedTextField(
                         value = buildingName,
@@ -358,6 +414,21 @@ fun AuthHeroScreen(
                 }
 
                 if (mode == AuthModeTab.JOIN_MEMBER) {
+                    if (!isServerConfigured) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFFFEF3C7),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = strings.connectServerForJoinError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF92400E),
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
                     OutlinedTextField(
                         value = inviteCode,
                         onValueChange = {
@@ -549,6 +620,44 @@ fun AuthHeroScreen(
                 }
             },
             onDismiss = { showServerDialog = false }
+        )
+    }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            strings = strings,
+            onQrDetected = { rawQr ->
+                showQrScanner = false
+                val parsed = QrInviteHelper.parsePayload(rawQr)
+                if (parsed == null) {
+                    qrBannerMessage = null
+                    onClearError()
+                } else {
+                    if (parsed.serverUrl.isNotBlank()) {
+                        onApplyQrServerUrl(parsed.serverUrl)
+                    }
+                    if (parsed.inviteCode.isNotBlank()) {
+                        inviteCode = parsed.inviteCode
+                    }
+                    if (parsed.phone.isNotBlank()) {
+                        phone = parsed.phone
+                    }
+                    if (parsed.password.isNotBlank()) {
+                        password = parsed.password
+                    }
+                    if (parsed.mode == QrConnectMode.LOGIN && parsed.phone.isNotBlank()) {
+                        mode = AuthModeTab.SIGN_IN
+                        qrBannerMessage = strings.qrScannedSuccessMsg
+                        if (parsed.password.isNotBlank() && parsed.serverUrl.isNotBlank()) {
+                            onLogin(parsed.phone, parsed.password)
+                        }
+                    } else {
+                        mode = AuthModeTab.JOIN_MEMBER
+                        qrBannerMessage = strings.qrScannedSuccessMsg
+                    }
+                }
+            },
+            onDismiss = { showQrScanner = false }
         )
     }
 }

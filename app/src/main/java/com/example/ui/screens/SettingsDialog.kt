@@ -48,12 +48,14 @@ fun SettingsDialog(
     buildingProfile: BuildingProfileEntity?,
     language: AppLanguage,
     backendUrl: String,
+    isCloudSynced: Boolean,
     backendTestStatus: String?,
     hasNotificationPermission: Boolean,
     strings: AppStrings,
     onSelectLanguage: (AppLanguage) -> Unit,
     onSaveBackendUrl: (String) -> Unit,
     onSyncNow: () -> Unit,
+    onLinkBuildingToServer: (password: String, onDone: (Boolean, String?) -> Unit) -> Unit,
     onOpenPaymentAccounts: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRunReminderCheck: () -> Unit,
@@ -61,6 +63,7 @@ fun SettingsDialog(
     onDismiss: () -> Unit
 ) {
     var urlInput by remember(backendUrl) { mutableStateOf(backendUrl) }
+    var showLinkDialog by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -181,7 +184,7 @@ fun SettingsDialog(
                     ) {
                         Text(if (urlInput.isBlank()) strings.save else "${strings.save} & Test")
                     }
-                    if (backendUrl.isNotBlank()) {
+                    if (backendUrl.isNotBlank() && isCloudSynced) {
                         OutlinedButton(
                             onClick = onSyncNow,
                             modifier = Modifier.weight(0.8f)
@@ -190,6 +193,14 @@ fun SettingsDialog(
                             Spacer(Modifier.width(4.dp))
                             Text(strings.syncNowBtn)
                         }
+                    }
+                }
+                if (currentUser.role == UserRole.ADMIN && backendUrl.isNotBlank() && !isCloudSynced) {
+                    Button(
+                        onClick = { showLinkDialog = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(strings.linkServerNowBtn)
                     }
                 }
 
@@ -214,4 +225,63 @@ fun SettingsDialog(
             TextButton(onClick = onDismiss) { Text(strings.close) }
         }
     )
+
+    if (showLinkDialog) {
+        var adminPass by remember { mutableStateOf("") }
+        var linkError by remember { mutableStateOf<String?>(null) }
+        var linking by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!linking) showLinkDialog = false },
+            title = { Text(strings.linkBuildingDialogTitle, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = strings.linkBuildingDialogSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = adminPass,
+                        onValueChange = {
+                            adminPass = it
+                            linkError = null
+                        },
+                        label = { Text(strings.password) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (!linkError.isNullOrBlank()) {
+                        Text(
+                            text = linkError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !linking,
+                    onClick = {
+                        linking = true
+                        onLinkBuildingToServer(adminPass) { ok, err ->
+                            linking = false
+                            if (ok) {
+                                showLinkDialog = false
+                            } else {
+                                linkError = err
+                            }
+                        }
+                    }
+                ) {
+                    Text(strings.linkServerNowBtn)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !linking, onClick = { showLinkDialog = false }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
 }

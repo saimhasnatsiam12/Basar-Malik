@@ -68,7 +68,10 @@ import com.example.data.model.TenantWithTenancy
 import com.example.data.security.DateUtils
 import com.example.data.security.PhoneUtils
 import com.example.i18n.AppStrings
+import com.example.qr.QrInviteHelper
+import com.example.ui.components.BuildingQrInviteDialog
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.QrCodeImageBox
 import com.example.ui.theme.MonoFontFamily
 
 private data class CreatedMemberCredentials(
@@ -83,6 +86,7 @@ fun TenantsScreen(
     tenants: List<TenantWithTenancy>,
     buildingProfile: BuildingProfileEntity?,
     backendUrl: String,
+    isCloudSynced: Boolean,
     totalResidents: Int,
     searchQuery: String,
     showMovedOut: Boolean,
@@ -111,6 +115,8 @@ fun TenantsScreen(
     ) -> Unit,
     onResetPassword: (userId: Long, newPassword: String, onDone: () -> Unit) -> Unit,
     onEndTenancy: (tenancyId: Long) -> Unit,
+    onOpenServerSettings: () -> Unit,
+    onLinkBuildingToServer: (password: String, onDone: (Boolean, String?) -> Unit) -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -119,6 +125,8 @@ fun TenantsScreen(
     val clipboard = LocalClipboardManager.current
 
     var showAddDialog by remember { mutableStateOf(false) }
+    var showBuildingQrDialog by remember { mutableStateOf(false) }
+    var showLinkCloudDialog by remember { mutableStateOf(false) }
     var createdCredentials by remember { mutableStateOf<CreatedMemberCredentials?>(null) }
     var editingTenant by remember { mutableStateOf<TenantWithTenancy?>(null) }
     var resettingPasswordFor by remember { mutableStateOf<TenantWithTenancy?>(null) }
@@ -193,9 +201,13 @@ fun TenantsScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = if (backendUrl.isNotBlank()) strings.multiPhoneSyncActive else strings.multiPhoneNeedsServerNote,
+                                    text = when {
+                                        isCloudSynced -> strings.multiPhoneSyncActive
+                                        backendUrl.isNotBlank() -> strings.cloudBuildingNotLinkedNote
+                                        else -> strings.multiPhoneNeedsServerNote
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (backendUrl.isNotBlank()) Color(0xFF15803D) else MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (isCloudSynced) Color(0xFF15803D) else Color(0xFFB45309)
                                 )
                             }
                         }
@@ -213,7 +225,34 @@ fun TenantsScreen(
                         }
                     }
 
+                    if (!isCloudSynced) {
+                        Button(
+                            onClick = {
+                                if (backendUrl.isBlank()) {
+                                    onOpenServerSettings()
+                                } else {
+                                    showLinkCloudDialog = true
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(strings.linkServerNowBtn)
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { showBuildingQrDialog = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("show_building_qr_btn"),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(strings.showQrBtn, maxLines = 1)
+                        }
                         OutlinedButton(
                             onClick = {
                                 val text = buildInviteMessage(null)
@@ -221,10 +260,10 @@ fun TenantsScreen(
                                 onShowMessage(strings.inviteCopiedMsg)
                             },
                             modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(strings.copyInviteBtn, maxLines = 1)
                         }
                         Button(
@@ -236,10 +275,10 @@ fun TenantsScreen(
                                 context.startActivity(Intent.createChooser(shareIntent, strings.shareInviteBtn))
                             },
                             modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
                         ) {
                             Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(strings.shareInviteBtn, maxLines = 1)
                         }
                     }
@@ -350,15 +389,32 @@ fun TenantsScreen(
 
     createdCredentials?.let { creds ->
         val fullMsg = buildInviteMessage(creds)
+        val memberQrPayload = QrInviteHelper.buildMemberLoginPayload(
+            serverUrl = backendUrl,
+            inviteCode = inviteCode,
+            phone = PhoneUtils.normalizeBdPhone(creds.phone),
+            password = creds.password,
+            buildingName = buildingName
+        )
         AlertDialog(
             onDismissRequest = { createdCredentials = null },
             title = { Text(strings.memberAddedShareTitle, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text(
                         text = strings.memberAddedShareBody,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    QrCodeImageBox(
+                        payload = memberQrPayload,
+                        contentDescription = "Member login QR",
+                        size = 180.dp,
+                        modifier = Modifier.testTag("member_credentials_qr")
                     )
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -395,6 +451,94 @@ fun TenantsScreen(
                     createdCredentials = null
                 }) {
                     Text(strings.copyInviteBtn)
+                }
+            }
+        )
+    }
+
+    if (showBuildingQrDialog) {
+        BuildingQrInviteDialog(
+            buildingName = buildingName,
+            inviteCode = inviteCode,
+            backendUrl = backendUrl,
+            isCloudSynced = isCloudSynced,
+            strings = strings,
+            onCopyInvite = {
+                clipboard.setText(AnnotatedString(buildInviteMessage(null)))
+                onShowMessage(strings.inviteCopiedMsg)
+            },
+            onShareInvite = {
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, buildInviteMessage(null))
+                }
+                context.startActivity(Intent.createChooser(shareIntent, strings.shareInviteBtn))
+            },
+            onOpenServerSync = {
+                if (backendUrl.isBlank()) {
+                    onOpenServerSettings()
+                } else {
+                    showLinkCloudDialog = true
+                }
+            },
+            onDismiss = { showBuildingQrDialog = false }
+        )
+    }
+
+    if (showLinkCloudDialog) {
+        var adminPass by remember { mutableStateOf("") }
+        var linkError by remember { mutableStateOf<String?>(null) }
+        var linking by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!linking) showLinkCloudDialog = false },
+            title = { Text(strings.linkBuildingDialogTitle, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = strings.linkBuildingDialogSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = adminPass,
+                        onValueChange = {
+                            adminPass = it
+                            linkError = null
+                        },
+                        label = { Text(strings.password) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (!linkError.isNullOrBlank()) {
+                        Text(
+                            text = linkError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !linking,
+                    onClick = {
+                        linking = true
+                        onLinkBuildingToServer(adminPass) { ok, err ->
+                            linking = false
+                            if (ok) {
+                                showLinkCloudDialog = false
+                            } else {
+                                linkError = err
+                            }
+                        }
+                    }
+                ) {
+                    Text(strings.linkServerNowBtn)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !linking, onClick = { showLinkCloudDialog = false }) {
+                    Text(strings.cancel)
                 }
             }
         )

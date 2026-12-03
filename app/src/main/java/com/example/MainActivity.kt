@@ -118,6 +118,7 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
     val authError by vm.authError.collectAsStateWithLifecycle()
     val isAuthBusy by vm.isAuthBusy.collectAsStateWithLifecycle()
     val backendUrl by vm.backendUrl.collectAsStateWithLifecycle()
+    val isCloudSynced by vm.isCloudSynced.collectAsStateWithLifecycle()
     val backendTestStatus by vm.backendTestStatus.collectAsStateWithLifecycle()
     val isSyncing by vm.isSyncing.collectAsStateWithLifecycle()
     val buildingProfile by vm.buildingProfile.collectAsStateWithLifecycle()
@@ -166,6 +167,7 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
                 authError = authError,
                 onToggleLanguage = vm::toggleLanguage,
                 onSaveBackendUrl = vm::setBackendUrl,
+                onApplyQrServerUrl = vm::applyQrServerUrl,
                 onSetupAdmin = { name, phone, pass, bName ->
                     vm.setupAdmin(name, phone, pass, bName)
                 },
@@ -344,6 +346,7 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
                                             tenants = tenants,
                                             buildingProfile = buildingProfile,
                                             backendUrl = backendUrl,
+                                            isCloudSynced = isCloudSynced,
                                             totalResidents = summary?.totalResidentsCount ?: 0,
                                             searchQuery = searchQuery,
                                             showMovedOut = showMovedOut,
@@ -354,6 +357,8 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
                                             onUpdateTenancy = vm::updateTenancy,
                                             onResetPassword = vm::resetTenantPassword,
                                             onEndTenancy = vm::endTenancy,
+                                            onOpenServerSettings = { showSettings = true },
+                                            onLinkBuildingToServer = vm::linkLocalBuildingToServer,
                                             onShowMessage = { msg ->
                                                 uiScope.launch { snackbarHostState.showSnackbar(msg) }
                                             }
@@ -416,12 +421,14 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
                     buildingProfile = buildingProfile,
                     language = language,
                     backendUrl = backendUrl,
+                    isCloudSynced = isCloudSynced,
                     backendTestStatus = backendTestStatus,
                     hasNotificationPermission = hasNotifPermission,
                     strings = strings,
                     onSelectLanguage = vm::setLanguage,
                     onSaveBackendUrl = { url -> vm.setBackendUrl(url, null) },
                     onSyncNow = vm::syncNow,
+                    onLinkBuildingToServer = vm::linkLocalBuildingToServer,
                     onOpenPaymentAccounts = { showPaymentAccountsSetup = true },
                     onRequestNotificationPermission = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

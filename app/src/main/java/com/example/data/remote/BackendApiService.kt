@@ -353,8 +353,9 @@ interface BackendApiService {
             val clean = normalizeUrl(baseUrl)
             val normalized = "$clean/"
             val client = OkHttpClient.Builder()
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(25, TimeUnit.SECONDS)
+                .connectTimeout(45, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS)
+                .writeTimeout(45, TimeUnit.SECONDS)
                 .build()
             return Retrofit.Builder()
                 .baseUrl(normalized)

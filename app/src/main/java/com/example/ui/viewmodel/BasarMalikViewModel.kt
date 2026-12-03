@@ -90,6 +90,10 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
         ""
     )
 
+    val isCloudSynced: StateFlow<Boolean> = combine(prefs.backendUrl, prefs.accessToken) { url, token ->
+        url.isNotBlank() && !token.isNullOrBlank()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     val adminExists: StateFlow<Boolean> = repository.observeAdminExists().stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
@@ -284,6 +288,43 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun applyQrServerUrl(url: String) {
+        val normalized = BackendApiService.normalizeUrl(url)
+        if (normalized.isBlank()) return
+        viewModelScope.launch {
+            prefs.setBackendUrl(normalized)
+            _backendTestStatus.value = "Connecting to server..."
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val res = BackendApiService.create(normalized).health()
+                    "Connected: ${res.app} (${res.status})"
+                }
+            }
+            result.onSuccess { msg ->
+                _backendTestStatus.value = msg
+            }.onFailure { err ->
+                _backendTestStatus.value = "Server saved (waking up): ${BackendApiService.extractErrorDetail(err)}"
+            }
+        }
+    }
+
+    fun linkLocalBuildingToServer(adminPassword: String, onDone: (Boolean, String?) -> Unit) {
+        viewModelScope.launch {
+            _isAuthBusy.value = true
+            when (val res = repository.linkLocalBuildingToServer(adminPassword)) {
+                is AuthResult.Success -> {
+                    _isAuthBusy.value = false
+                    _snackbarEvents.tryEmit(strings.value.cloudBuildingLinkedMsg)
+                    onDone(true, null)
+                }
+                is AuthResult.Error -> {
+                    _isAuthBusy.value = false
+                    onDone(false, mapAuthError(res.messageKey, strings.value))
+                }
+            }
+        }
+    }
+
     fun syncNow() {
         viewModelScope.launch {
             if (backendUrl.value.isBlank()) {
@@ -383,6 +424,8 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
         "CONNECT_SERVER_FOR_MULTI_PHONE" -> s.connectServerForJoinError
         "ADMIN_EXISTS_LOCAL" -> s.adminAlreadyExistsLocalError
         "FIELDS_REQUIRED" -> s.fieldsRequiredError
+        "PHONE_ALREADY_REGISTERED" -> s.phoneAlreadyRegisteredSignInError
+        "BACKEND_OUTDATED" -> s.backendOutdatedError
         else -> key
     }
 
