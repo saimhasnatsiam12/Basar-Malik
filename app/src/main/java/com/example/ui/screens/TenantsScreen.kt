@@ -1,0 +1,543 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.PersonOff
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.example.data.model.TenantWithTenancy
+import com.example.data.security.DateUtils
+import com.example.data.security.PhoneUtils
+import com.example.i18n.AppStrings
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.theme.MonoFontFamily
+
+@Composable
+fun TenantsScreen(
+    tenants: List<TenantWithTenancy>,
+    totalResidents: Int,
+    searchQuery: String,
+    showMovedOut: Boolean,
+    strings: AppStrings,
+    onSearchChange: (String) -> Unit,
+    onToggleShowMovedOut: (Boolean) -> Unit,
+    onCreateTenant: (
+        fullName: String,
+        phone: String,
+        password: String,
+        flatNumber: String,
+        membersCount: Int,
+        moveInDate: String,
+        monthlyRent: Long,
+        onDone: () -> Unit
+    ) -> Unit,
+    onUpdateTenancy: (
+        tenancyId: Long,
+        fullName: String,
+        phone: String,
+        flatNumber: String,
+        membersCount: Int,
+        moveInDate: String,
+        monthlyRent: Long,
+        onDone: () -> Unit
+    ) -> Unit,
+    onResetPassword: (userId: Long, newPassword: String, onDone: () -> Unit) -> Unit,
+    onEndTenancy: (tenancyId: Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var showAddDialog by remember { mutableStateOf(false) }
+    var editingTenant by remember { mutableStateOf<TenantWithTenancy?>(null) }
+    var resettingPasswordFor by remember { mutableStateOf<TenantWithTenancy?>(null) }
+    var endingTenancyTarget by remember { mutableStateOf<TenantWithTenancy?>(null) }
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = { showAddDialog = true },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.testTag("add_tenant_fab")
+            ) {
+                Icon(Icons.Default.Add, contentDescription = strings.addTenant)
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 16.dp)
+        ) {
+            Spacer(Modifier.height(10.dp))
+
+            // Total Residents Pill + Past Tenancies Filter
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.Groups,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "${strings.totalResidents}: $totalResidents ${strings.residentsUnit}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+                FilterChip(
+                    selected = showMovedOut,
+                    onClick = { onToggleShowMovedOut(!showMovedOut) },
+                    label = { Text(strings.showPastTenants, style = MaterialTheme.typography.labelSmall) }
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchChange,
+                placeholder = { Text(strings.searchTenantsHint) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("search_tenants_input")
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            if (tenants.isEmpty()) {
+                EmptyStateCard(
+                    icon = Icons.Default.Groups,
+                    title = strings.noTenantsTitle,
+                    subtitle = strings.noTenantsHint
+                )
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 88.dp)
+                ) {
+                    items(tenants, key = { it.tenancy.id }) { item ->
+                        TenantCard(
+                            item = item,
+                            strings = strings,
+                            onWhatsApp = {
+                                val url = PhoneUtils.toWhatsAppUrl(item.user.phone)
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            },
+                            onCall = {
+                                val tel = PhoneUtils.toTelUri(item.user.phone)
+                                context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse(tel)))
+                            },
+                            onEdit = { editingTenant = item },
+                            onResetPassword = { resettingPasswordFor = item },
+                            onEndTenancy = { endingTenancyTarget = item }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddDialog) {
+        TenantFormDialog(
+            title = strings.addTenant,
+            initial = null,
+            strings = strings,
+            onDismiss = { showAddDialog = false },
+            onSave = { name, phone, pass, flat, members, moveIn, rent ->
+                onCreateTenant(name, phone, pass, flat, members, moveIn, rent) {
+                    showAddDialog = false
+                }
+            }
+        )
+    }
+
+    editingTenant?.let { target ->
+        TenantFormDialog(
+            title = strings.editTenant,
+            initial = target,
+            strings = strings,
+            onDismiss = { editingTenant = null },
+            onSave = { name, phone, _, flat, members, moveIn, rent ->
+                onUpdateTenancy(target.tenancy.id, name, phone, flat, members, moveIn, rent) {
+                    editingTenant = null
+                }
+            }
+        )
+    }
+
+    resettingPasswordFor?.let { target ->
+        var newPass by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { resettingPasswordFor = null },
+            title = { Text("${strings.resetPassword} - ${target.user.fullName}") },
+            text = {
+                OutlinedTextField(
+                    value = newPass,
+                    onValueChange = { newPass = it },
+                    label = { Text(strings.newPassword) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onResetPassword(target.user.id, newPass) { resettingPasswordFor = null }
+                }) { Text(strings.save) }
+            },
+            dismissButton = {
+                TextButton(onClick = { resettingPasswordFor = null }) { Text(strings.cancel) }
+            }
+        )
+    }
+
+    endingTenancyTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { endingTenancyTarget = null },
+            title = { Text(strings.endTenancyConfirmTitle) },
+            text = { Text(strings.endTenancyConfirmBody) },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        onEndTenancy(target.tenancy.id)
+                        endingTenancyTarget = null
+                    }
+                ) { Text(strings.endTenancy) }
+            },
+            dismissButton = {
+                TextButton(onClick = { endingTenancyTarget = null }) { Text(strings.cancel) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun TenantCard(
+    item: TenantWithTenancy,
+    strings: AppStrings,
+    onWhatsApp: () -> Unit,
+    onCall: () -> Unit,
+    onEdit: () -> Unit,
+    onResetPassword: () -> Unit,
+    onEndTenancy: () -> Unit
+) {
+    val active = item.tenancy.isActive && item.user.isActive
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("tenant_card_${item.tenancy.flatNumber}"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f))
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = item.tenancy.flatNumber,
+                            fontFamily = MonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = item.user.fullName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = item.user.phone,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = MonoFontFamily,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (active) Color(0xFFDCFCE7) else MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Text(
+                        text = if (active) strings.activeBadge else strings.movedOutBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (active) Color(0xFF166534) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "${strings.monthlyRentLabel}: ${DateUtils.formatBdt(item.tenancy.monthlyRent)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontFamily = MonoFontFamily,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "${strings.membersLabel}: ${item.tenancy.membersCount}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Text(
+                text = "${strings.moveInDate}: ${item.tenancy.moveInDate}" +
+                    (item.tenancy.moveOutDate?.let { " → $it" } ?: ""),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onWhatsApp,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Chat,
+                        contentDescription = strings.whatsapp,
+                        tint = Color(0xFF15803D),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(strings.whatsapp, color = Color(0xFF15803D))
+                }
+                OutlinedButton(
+                    onClick = onCall,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Call,
+                        contentDescription = strings.call,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(strings.call)
+                }
+                if (active) {
+                    IconButton(onClick = onEdit) {
+                        Icon(Icons.Default.Edit, contentDescription = strings.editTenant)
+                    }
+                    IconButton(onClick = onResetPassword) {
+                        Icon(Icons.Default.Key, contentDescription = strings.resetPassword)
+                    }
+                    IconButton(onClick = onEndTenancy) {
+                        Icon(
+                            Icons.Default.PersonOff,
+                            contentDescription = strings.endTenancy,
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TenantFormDialog(
+    title: String,
+    initial: TenantWithTenancy?,
+    strings: AppStrings,
+    onDismiss: () -> Unit,
+    onSave: (
+        fullName: String,
+        phone: String,
+        password: String,
+        flatNumber: String,
+        membersCount: Int,
+        moveInDate: String,
+        monthlyRent: Long
+    ) -> Unit
+) {
+    var fullName by remember { mutableStateOf(initial?.user?.fullName ?: "") }
+    var phone by remember { mutableStateOf(initial?.user?.phone ?: "+880") }
+    var password by remember { mutableStateOf("") }
+    var flatNumber by remember { mutableStateOf(initial?.tenancy?.flatNumber ?: "") }
+    var membersCount by remember { mutableStateOf((initial?.tenancy?.membersCount ?: 3).toString()) }
+    var moveInDate by remember { mutableStateOf(initial?.tenancy?.moveInDate ?: DateUtils.todayIso()) }
+    var monthlyRent by remember { mutableStateOf((initial?.tenancy?.monthlyRent ?: 15000L).toString()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = fullName,
+                    onValueChange = { fullName = it },
+                    label = { Text(strings.fullName) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = flatNumber,
+                    onValueChange = { flatNumber = it },
+                    label = { Text(strings.flatNumber) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = { phone = it },
+                    label = { Text(strings.phoneNumber) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (initial == null) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text(strings.initialPassword) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = membersCount,
+                        onValueChange = { membersCount = it.filter(Char::isDigit) },
+                        label = { Text(strings.membersCount) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = monthlyRent,
+                        onValueChange = { monthlyRent = it.filter(Char::isDigit) },
+                        label = { Text(strings.monthlyRentBdt) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1.4f)
+                    )
+                }
+                OutlinedTextField(
+                    value = moveInDate,
+                    onValueChange = { moveInDate = it },
+                    label = { Text(strings.moveInDate) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        fullName,
+                        phone,
+                        password,
+                        flatNumber,
+                        membersCount.toIntOrNull() ?: 1,
+                        moveInDate,
+                        monthlyRent.toLongOrNull() ?: 0L
+                    )
+                }
+            ) { Text(strings.save) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(strings.cancel) }
+        }
+    )
+}

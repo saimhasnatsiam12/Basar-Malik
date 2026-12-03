@@ -1,0 +1,173 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.local.UserEntity
+import com.example.data.model.UserRole
+import com.example.i18n.AppLanguage
+import com.example.i18n.AppStrings
+
+@Composable
+fun SettingsDialog(
+    currentUser: UserEntity,
+    language: AppLanguage,
+    backendUrl: String,
+    backendTestStatus: String?,
+    hasNotificationPermission: Boolean,
+    strings: AppStrings,
+    onSelectLanguage: (AppLanguage) -> Unit,
+    onSaveBackendUrl: (String) -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    onRunReminderCheck: () -> Unit,
+    onSignOut: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var urlInput by remember(backendUrl) { mutableStateOf(backendUrl) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(strings.settingsTitle, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column {
+                    Text(currentUser.fullName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "${currentUser.phone} • ${if (currentUser.role == UserRole.ADMIN) strings.roleAdmin else strings.roleTenant}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                HorizontalDivider()
+
+                Text(strings.languageLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = language == AppLanguage.ENGLISH,
+                        onClick = { onSelectLanguage(AppLanguage.ENGLISH) },
+                        label = { Text(strings.english) }
+                    )
+                    FilterChip(
+                        selected = language == AppLanguage.BENGALI,
+                        onClick = { onSelectLanguage(AppLanguage.BENGALI) },
+                        label = { Text(strings.bengali) }
+                    )
+                }
+
+                HorizontalDivider()
+
+                Text(strings.notificationsTitle, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                if (!hasNotificationPermission) {
+                    OutlinedButton(
+                        onClick = onRequestNotificationPermission,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.NotificationsActive, contentDescription = null)
+                        Spacer(Modifier.height(4.dp))
+                        Text(strings.enableNotifications)
+                    }
+                } else {
+                    Text(
+                        strings.notificationsEnabled,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (currentUser.role == UserRole.ADMIN) {
+                    OutlinedButton(
+                        onClick = onRunReminderCheck,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(strings.runReminderCheck)
+                    }
+                }
+
+                HorizontalDivider()
+
+                Text(strings.serverConnectionTitle, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = { urlInput = it },
+                    label = { Text(strings.serverUrlLabel) },
+                    placeholder = { Text(strings.serverUrlHint) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    strings.onDeviceModeHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (!backendTestStatus.isNullOrBlank()) {
+                    Text(
+                        text = backendTestStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (backendTestStatus.startsWith("Connected")) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.secondary
+                        },
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Button(
+                    onClick = { onSaveBackendUrl(urlInput) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (urlInput.isBlank()) strings.save else "${strings.save} & Test")
+                }
+
+                HorizontalDivider()
+
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onSignOut()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("sign_out_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
+                    Text("  ${strings.signOut}")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(strings.close) }
+        }
+    )
+}

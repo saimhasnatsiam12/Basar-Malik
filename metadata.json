@@ -1,0 +1,6 @@
+{
+  "name": "Basar Malik",
+  "description": "Property and tenant management app for landlords and tenants in Bangladesh with rent tracking, real-time chat, notices, and English/Bengali support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
