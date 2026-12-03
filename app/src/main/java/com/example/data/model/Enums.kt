@@ -10,7 +10,14 @@ enum class PaymentMethod {
     CASH,
     BKASH,
     NAGAD,
+    ROCKET,
     BANK
+}
+
+enum class PaymentStatus {
+    VERIFIED,
+    PENDING,
+    REJECTED
 }
 
 enum class InvoiceStatus {

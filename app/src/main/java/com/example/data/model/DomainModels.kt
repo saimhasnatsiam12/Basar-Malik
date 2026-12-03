@@ -39,6 +39,7 @@ data class BuildingSummary(
     val monthExpected: Long,
     val monthDue: Long,
     val overdueCount: Int,
+    val pendingPaymentsCount: Int = 0,
     val unreadPrivateCount: Int,
     val latestNotice: NoticeEntity?
 )

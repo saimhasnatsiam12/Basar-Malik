@@ -5,9 +5,22 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
-import com.example.data.model.ChatChannel
-import com.example.data.model.UserRole
 import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface BuildingProfileDao {
+    @Query("SELECT * FROM building_profile WHERE id = 1 LIMIT 1")
+    fun observeProfile(): Flow<BuildingProfileEntity?>
+
+    @Query("SELECT * FROM building_profile WHERE id = 1 LIMIT 1")
+    suspend fun getProfile(): BuildingProfileEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(profile: BuildingProfileEntity)
+
+    @Query("DELETE FROM building_profile")
+    suspend fun clearAll()
+}
 
 @Dao
 interface UserDao {
@@ -32,11 +45,17 @@ interface UserDao {
     @Query("SELECT * FROM users WHERE role = 'TENANT' AND isActive = 1 ORDER BY fullName ASC")
     suspend fun getActiveTenants(): List<UserEntity>
 
-    @Insert(onConflict = OnConflictStrategy.ABORT)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(user: UserEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(users: List<UserEntity>)
 
     @Update
     suspend fun update(user: UserEntity)
+
+    @Query("DELETE FROM users")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -56,11 +75,17 @@ interface TenancyDao {
     @Query("SELECT * FROM tenancies WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): TenancyEntity?
 
-    @Insert(onConflict = OnConflictStrategy.ABORT)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(tenancy: TenancyEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(tenancies: List<TenancyEntity>)
 
     @Update
     suspend fun update(tenancy: TenancyEntity)
+
+    @Query("DELETE FROM tenancies")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -83,8 +108,11 @@ interface RentDao {
     @Query("SELECT * FROM rent_invoices WHERE month = :month")
     suspend fun getInvoicesForMonth(month: String): List<RentInvoiceEntity>
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertInvoice(invoice: RentInvoiceEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertInvoices(invoices: List<RentInvoiceEntity>)
 
     @Update
     suspend fun updateInvoice(invoice: RentInvoiceEntity)
@@ -95,8 +123,11 @@ interface RentDao {
     @Query("SELECT * FROM rent_invoice_line_items WHERE invoiceId = :invoiceId")
     suspend fun getLineItemsForInvoice(invoiceId: Long): List<RentInvoiceLineItemEntity>
 
-    @Insert(onConflict = OnConflictStrategy.ABORT)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertLineItem(item: RentInvoiceLineItemEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLineItems(items: List<RentInvoiceLineItemEntity>)
 
     @Update
     suspend fun updateLineItem(item: RentInvoiceLineItemEntity)
@@ -124,8 +155,23 @@ interface RentDao {
     @Query("SELECT COUNT(*) FROM rent_payments WHERE reversedPaymentId = :paymentId")
     suspend fun countReversalsFor(paymentId: Long): Int
 
-    @Insert(onConflict = OnConflictStrategy.ABORT)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPayment(payment: RentPaymentEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPayments(payments: List<RentPaymentEntity>)
+
+    @Update
+    suspend fun updatePayment(payment: RentPaymentEntity)
+
+    @Query("DELETE FROM rent_payments")
+    suspend fun clearAllPayments()
+
+    @Query("DELETE FROM rent_invoice_line_items")
+    suspend fun clearAllLineItems()
+
+    @Query("DELETE FROM rent_invoices")
+    suspend fun clearAllInvoices()
 }
 
 @Dao
@@ -139,8 +185,11 @@ interface ChatDao {
     @Query("SELECT * FROM chat_messages WHERE channelType = 'PRIVATE' ORDER BY createdAt DESC")
     fun observeAllPrivateMessages(): Flow<List<ChatMessageEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.ABORT)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(message: ChatMessageEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(messages: List<ChatMessageEntity>)
 
     @Query("UPDATE chat_messages SET isPinned = 0 WHERE channelType = 'GROUP'")
     suspend fun unpinAllGroupMessages()
@@ -153,6 +202,9 @@ interface ChatDao {
 
     @Query("UPDATE chat_messages SET isReadByTenant = 1 WHERE channelType = 'PRIVATE' AND tenantUserId = :tenantUserId")
     suspend fun markPrivateThreadReadByTenant(tenantUserId: Long)
+
+    @Query("DELETE FROM chat_messages")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -160,12 +212,18 @@ interface NoticeDao {
     @Query("SELECT * FROM notices ORDER BY isPinned DESC, createdAt DESC")
     fun observeAllNotices(): Flow<List<NoticeEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.ABORT)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertNotice(notice: NoticeEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(notices: List<NoticeEntity>)
 
     @Query("UPDATE notices SET isPinned = :pinned WHERE id = :noticeId")
     suspend fun setPinned(noticeId: Long, pinned: Boolean)
 
     @Query("DELETE FROM notices WHERE id = :noticeId")
     suspend fun deleteNotice(noticeId: Long)
+
+    @Query("DELETE FROM notices")
+    suspend fun clearAll()
 }

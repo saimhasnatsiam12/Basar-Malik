@@ -24,11 +24,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.PersonOff
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,11 +56,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.local.BuildingProfileEntity
 import com.example.data.model.TenantWithTenancy
 import com.example.data.security.DateUtils
 import com.example.data.security.PhoneUtils
@@ -65,9 +71,18 @@ import com.example.i18n.AppStrings
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.theme.MonoFontFamily
 
+private data class CreatedMemberCredentials(
+    val fullName: String,
+    val flatNumber: String,
+    val phone: String,
+    val password: String
+)
+
 @Composable
 fun TenantsScreen(
     tenants: List<TenantWithTenancy>,
+    buildingProfile: BuildingProfileEntity?,
+    backendUrl: String,
     totalResidents: Int,
     searchQuery: String,
     showMovedOut: Boolean,
@@ -96,13 +111,36 @@ fun TenantsScreen(
     ) -> Unit,
     onResetPassword: (userId: Long, newPassword: String, onDone: () -> Unit) -> Unit,
     onEndTenancy: (tenancyId: Long) -> Unit,
+    onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+
     var showAddDialog by remember { mutableStateOf(false) }
+    var createdCredentials by remember { mutableStateOf<CreatedMemberCredentials?>(null) }
     var editingTenant by remember { mutableStateOf<TenantWithTenancy?>(null) }
     var resettingPasswordFor by remember { mutableStateOf<TenantWithTenancy?>(null) }
     var endingTenancyTarget by remember { mutableStateOf<TenantWithTenancy?>(null) }
+
+    val inviteCode = buildingProfile?.inviteCode?.ifBlank { "BM-0001" } ?: "BM-0001"
+    val buildingName = buildingProfile?.buildingName?.ifBlank { strings.appName } ?: strings.appName
+
+    fun buildInviteMessage(creds: CreatedMemberCredentials? = null): String = buildString {
+        appendLine("${strings.appName} — $buildingName")
+        if (backendUrl.isNotBlank()) {
+            appendLine("Server URL: $backendUrl")
+        }
+        appendLine("Building Code: $inviteCode")
+        if (creds != null) {
+            appendLine("Name: ${creds.fullName} (Flat ${creds.flatNumber})")
+            appendLine("Phone: ${PhoneUtils.normalizeBdPhone(creds.phone)}")
+            appendLine("Password: ${creds.password}")
+        } else {
+            appendLine(strings.shareInviteInstructions)
+        }
+    }.trim()
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -123,6 +161,91 @@ fun TenantsScreen(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp)
         ) {
+            Spacer(Modifier.height(10.dp))
+
+            // Connect Members Card (Invite Code + Server Status + Share)
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("building_connect_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                Icons.Default.QrCode2,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = strings.connectMembersTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (backendUrl.isNotBlank()) strings.multiPhoneSyncActive else strings.multiPhoneNeedsServerNote,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (backendUrl.isNotBlank()) Color(0xFF15803D) else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primary
+                        ) {
+                            Text(
+                                text = inviteCode,
+                                fontFamily = MonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val text = buildInviteMessage(null)
+                                clipboard.setText(AnnotatedString(text))
+                                onShowMessage(strings.inviteCopiedMsg)
+                            },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.copyInviteBtn, maxLines = 1)
+                        }
+                        Button(
+                            onClick = {
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, buildInviteMessage(null))
+                                }
+                                context.startActivity(Intent.createChooser(shareIntent, strings.shareInviteBtn))
+                            },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.shareInviteBtn, maxLines = 1)
+                        }
+                    }
+                }
+            }
+
             Spacer(Modifier.height(10.dp))
 
             // Total Residents Pill + Past Tenancies Filter
@@ -219,6 +342,59 @@ fun TenantsScreen(
             onSave = { name, phone, pass, flat, members, moveIn, rent ->
                 onCreateTenant(name, phone, pass, flat, members, moveIn, rent) {
                     showAddDialog = false
+                    createdCredentials = CreatedMemberCredentials(name, flat.uppercase(), phone, pass)
+                }
+            }
+        )
+    }
+
+    createdCredentials?.let { creds ->
+        val fullMsg = buildInviteMessage(creds)
+        AlertDialog(
+            onDismissRequest = { createdCredentials = null },
+            title = { Text(strings.memberAddedShareTitle, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = strings.memberAddedShareBody,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = fullMsg,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = MonoFontFamily,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, fullMsg)
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, strings.shareInviteBtn))
+                    createdCredentials = null
+                }) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(strings.shareInviteBtn)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(fullMsg))
+                    onShowMessage(strings.inviteCopiedMsg)
+                    createdCredentials = null
+                }) {
+                    Text(strings.copyInviteBtn)
                 }
             }
         )

@@ -37,6 +37,10 @@ class SessionPreferences(private val context: Context) {
         prefs[KEY_BACKEND_URL] ?: ""
     }
 
+    val accessToken: Flow<String?> = context.dataStore.data.map { prefs ->
+        prefs[KEY_ACCESS_TOKEN]?.takeIf { it.isNotBlank() }
+    }
+
     val lastInvoiceMonth: Flow<String?> = context.dataStore.data.map { prefs ->
         prefs[KEY_LAST_INVOICE_MONTH]
     }
@@ -52,6 +56,17 @@ class SessionPreferences(private val context: Context) {
                 prefs.remove(KEY_ACCESS_TOKEN)
             } else {
                 prefs[KEY_LOGGED_IN_USER_ID] = userId
+            }
+        }
+    }
+
+    suspend fun setSession(userId: Long, accessToken: String?) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_LOGGED_IN_USER_ID] = userId
+            if (!accessToken.isNullOrBlank()) {
+                prefs[KEY_ACCESS_TOKEN] = accessToken
+            } else {
+                prefs.remove(KEY_ACCESS_TOKEN)
             }
         }
     }

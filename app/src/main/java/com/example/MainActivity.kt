@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Campaign
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Groups
@@ -53,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,12 +72,14 @@ import com.example.ui.screens.AuthHeroScreen
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.NoticesScreen
+import com.example.ui.screens.PaymentAccountsSetupDialog
 import com.example.ui.screens.RentScreen
 import com.example.ui.screens.SettingsDialog
 import com.example.ui.screens.TenantsScreen
 import com.example.ui.theme.BasarMalikTheme
 import com.example.ui.viewmodel.AuthUiState
 import com.example.ui.viewmodel.BasarMalikViewModel
+import kotlinx.coroutines.launch
 
 enum class AppTab {
     HOME,
@@ -111,8 +116,11 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
     val language by vm.language.collectAsStateWithLifecycle()
     val strings by vm.strings.collectAsStateWithLifecycle()
     val authError by vm.authError.collectAsStateWithLifecycle()
+    val isAuthBusy by vm.isAuthBusy.collectAsStateWithLifecycle()
     val backendUrl by vm.backendUrl.collectAsStateWithLifecycle()
     val backendTestStatus by vm.backendTestStatus.collectAsStateWithLifecycle()
+    val isSyncing by vm.isSyncing.collectAsStateWithLifecycle()
+    val buildingProfile by vm.buildingProfile.collectAsStateWithLifecycle()
     val selectedMonth by vm.selectedMonth.collectAsStateWithLifecycle()
     val summary by vm.buildingSummary.collectAsStateWithLifecycle()
     val tenants by vm.tenants.collectAsStateWithLifecycle()
@@ -126,6 +134,7 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
     val notices by vm.notices.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val uiScope = rememberCoroutineScope()
     var hasNotifPermission by remember { mutableStateOf(vm.notificationHelper.hasNotificationPermission()) }
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -151,9 +160,16 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
                 isSetupMode = auth == AuthUiState.NeedsAdminSetup,
                 language = language,
                 strings = strings,
+                backendUrl = backendUrl,
+                backendTestStatus = backendTestStatus,
+                isBusy = isAuthBusy,
                 authError = authError,
                 onToggleLanguage = vm::toggleLanguage,
-                onSetupAdmin = vm::setupAdmin,
+                onSaveBackendUrl = vm::setBackendUrl,
+                onSetupAdmin = { name, phone, pass, bName ->
+                    vm.setupAdmin(name, phone, pass, bName)
+                },
+                onJoinMember = vm::joinAsMember,
                 onLogin = vm::login,
                 onClearError = vm::clearAuthError
             )
@@ -165,9 +181,9 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
             val isBengali = language == AppLanguage.BENGALI
             var currentTab by remember(currentUser.id) { mutableStateOf(AppTab.HOME) }
             var showSettings by remember { mutableStateOf(false) }
+            var showPaymentAccountsSetup by remember { mutableStateOf(false) }
             var openPostNoticeDialog by remember { mutableStateOf(false) }
 
-            // Request notification permission once after login on Android 13+
             LaunchedEffect(currentUser.id) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPermission) {
                     notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -179,12 +195,13 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
             }
 
             val unreadChat = if (isAdmin) summary?.unreadPrivateCount ?: 0 else 0
+            val pendingPayments = if (isAdmin) summary?.pendingPaymentsCount ?: 0 else 0
             val navItems = buildList {
                 add(NavTabItem(AppTab.HOME, strings.tabHome, Icons.Filled.Home, Icons.Outlined.Home))
                 if (isAdmin) {
                     add(NavTabItem(AppTab.TENANTS, strings.tabTenants, Icons.Filled.Groups, Icons.Outlined.Groups))
                 }
-                add(NavTabItem(AppTab.RENT, strings.tabRent, Icons.Filled.ReceiptLong, Icons.Outlined.ReceiptLong))
+                add(NavTabItem(AppTab.RENT, strings.tabRent, Icons.Filled.ReceiptLong, Icons.Outlined.ReceiptLong, pendingPayments))
                 add(NavTabItem(AppTab.CHAT, strings.tabChat, Icons.Filled.Forum, Icons.Outlined.Forum, unreadChat))
                 add(NavTabItem(AppTab.NOTICES, strings.tabNotices, Icons.Filled.Campaign, Icons.Outlined.Campaign))
             }
@@ -207,6 +224,22 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
                                 containerColor = MaterialTheme.colorScheme.surface
                             ),
                             actions = {
+                                if (backendUrl.isNotBlank()) {
+                                    IconButton(
+                                        onClick = vm::syncNow,
+                                        enabled = !isSyncing,
+                                        modifier = Modifier.testTag("sync_now_button")
+                                    ) {
+                                        if (isSyncing) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                        } else {
+                                            Icon(Icons.Default.Sync, contentDescription = strings.syncNowBtn)
+                                        }
+                                    }
+                                }
                                 LanguageTogglePill(
                                     language = language,
                                     onToggle = vm::toggleLanguage
@@ -287,6 +320,7 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
                             when (currentTab) {
                                 AppTab.HOME -> HomeDashboardScreen(
                                     currentUser = currentUser,
+                                    buildingProfile = buildingProfile,
                                     selectedMonth = selectedMonth,
                                     isBengali = isBengali,
                                     strings = strings,
@@ -299,6 +333,7 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
                                         openPostNoticeDialog = true
                                         currentTab = AppTab.NOTICES
                                     },
+                                    onNavigateToTenants = { currentTab = AppTab.TENANTS },
                                     onNavigateToRent = { currentTab = AppTab.RENT },
                                     onNavigateToNotices = { currentTab = AppTab.NOTICES }
                                 )
@@ -307,6 +342,8 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
                                     if (isAdmin) {
                                         TenantsScreen(
                                             tenants = tenants,
+                                            buildingProfile = buildingProfile,
+                                            backendUrl = backendUrl,
                                             totalResidents = summary?.totalResidentsCount ?: 0,
                                             searchQuery = searchQuery,
                                             showMovedOut = showMovedOut,
@@ -316,23 +353,33 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
                                             onCreateTenant = vm::createTenant,
                                             onUpdateTenancy = vm::updateTenancy,
                                             onResetPassword = vm::resetTenantPassword,
-                                            onEndTenancy = vm::endTenancy
+                                            onEndTenancy = vm::endTenancy,
+                                            onShowMessage = { msg ->
+                                                uiScope.launch { snackbarHostState.showSnackbar(msg) }
+                                            }
                                         )
                                     }
                                 }
 
                                 AppTab.RENT -> RentScreen(
                                     currentUser = currentUser,
+                                    buildingProfile = buildingProfile,
                                     selectedMonth = selectedMonth,
                                     isBengali = isBengali,
                                     invoices = invoices,
                                     strings = strings,
                                     onShiftMonth = vm::shiftMonth,
                                     onGenerateMonthInvoices = vm::generateInvoicesForSelectedMonth,
+                                    onSavePaymentAccounts = vm::updatePaymentAccounts,
                                     onRecordPayment = vm::recordPayment,
+                                    onApprovePayment = vm::approvePayment,
+                                    onRejectPayment = vm::rejectPayment,
                                     onReversePayment = vm::reversePayment,
                                     onAddUtilityCharge = vm::addUtilityCharge,
-                                    onUpdateAmountDue = vm::updateInvoiceAmountDue
+                                    onUpdateAmountDue = vm::updateInvoiceAmountDue,
+                                    onShowMessage = { msg ->
+                                        uiScope.launch { snackbarHostState.showSnackbar(msg) }
+                                    }
                                 )
 
                                 AppTab.CHAT -> ChatScreen(
@@ -366,13 +413,16 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
             if (showSettings) {
                 SettingsDialog(
                     currentUser = currentUser,
+                    buildingProfile = buildingProfile,
                     language = language,
                     backendUrl = backendUrl,
                     backendTestStatus = backendTestStatus,
                     hasNotificationPermission = hasNotifPermission,
                     strings = strings,
                     onSelectLanguage = vm::setLanguage,
-                    onSaveBackendUrl = vm::setBackendUrl,
+                    onSaveBackendUrl = { url -> vm.setBackendUrl(url, null) },
+                    onSyncNow = vm::syncNow,
+                    onOpenPaymentAccounts = { showPaymentAccountsSetup = true },
                     onRequestNotificationPermission = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -381,6 +431,21 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
                     onRunReminderCheck = vm::triggerOverdueReminderCheck,
                     onSignOut = vm::logout,
                     onDismiss = { showSettings = false }
+                )
+            }
+
+            if (showPaymentAccountsSetup && isAdmin) {
+                PaymentAccountsSetupDialog(
+                    initial = buildingProfile,
+                    strings = strings,
+                    onDismiss = { showPaymentAccountsSetup = false },
+                    onSave = { name, bkash, bkashType, nagad, nagadType, rocket, rocketType, bank ->
+                        vm.updatePaymentAccounts(
+                            name, bkash, bkashType, nagad, nagadType, rocket, rocketType, bank
+                        ) {
+                            showPaymentAccountsSetup = false
+                        }
+                    }
                 )
             }
         }

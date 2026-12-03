@@ -8,13 +8,13 @@ import androidx.room.PrimaryKey
 import com.example.data.model.ChatChannel
 import com.example.data.model.NoticeCategory
 import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentStatus
 import com.example.data.model.UserRole
 
 @Entity(
     tableName = "users",
     indices = [
         Index(value = ["phone"], unique = true)
-        // Note: Partial unique index on role WHERE role = 'ADMIN' is enforced in BasarMalikDatabase.onCreate
     ]
 )
 data class UserEntity(
@@ -97,6 +97,23 @@ data class RentInvoiceLineItemEntity(
     val amount: Long
 )
 
+@Entity(tableName = "building_profile")
+data class BuildingProfileEntity(
+    @PrimaryKey val id: Long = 1L,
+    val buildingName: String = "Basar Malik",
+    val inviteCode: String = "",
+    val adminName: String = "",
+    val adminPhone: String = "",
+    val bkashNumber: String = "",
+    val bkashType: String = "Personal",
+    val nagadNumber: String = "",
+    val nagadType: String = "Personal",
+    val rocketNumber: String = "",
+    val rocketType: String = "Personal",
+    val bankDetails: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
 @Entity(
     tableName = "rent_payments",
     foreignKeys = [
@@ -117,6 +134,8 @@ data class RentPaymentEntity(
     val invoiceId: Long,
     val amount: Long, // Positive for payment, negative for reversal
     val method: PaymentMethod,
+    val status: PaymentStatus = PaymentStatus.VERIFIED,
+    val senderPhone: String = "",
     val transactionRef: String,
     val recordedByUserId: Long,
     val reversedPaymentId: Long? = null,

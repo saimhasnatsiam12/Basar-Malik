@@ -23,6 +23,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -32,6 +35,7 @@ import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -52,14 +56,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.local.BuildingProfileEntity
 import com.example.data.local.RentPaymentEntity
 import com.example.data.local.UserEntity
 import com.example.data.model.InvoiceWithDetails
 import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentStatus
 import com.example.data.model.UserRole
 import com.example.data.security.DateUtils
 import com.example.i18n.AppStrings
@@ -71,23 +79,47 @@ import com.example.ui.theme.MonoFontFamily
 @Composable
 fun RentScreen(
     currentUser: UserEntity,
+    buildingProfile: BuildingProfileEntity?,
     selectedMonth: String,
     isBengali: Boolean,
     invoices: List<InvoiceWithDetails>,
     strings: AppStrings,
     onShiftMonth: (Int) -> Unit,
     onGenerateMonthInvoices: () -> Unit,
-    onRecordPayment: (invoiceId: Long, amount: Long, method: PaymentMethod, txRef: String, onDone: () -> Unit) -> Unit,
+    onSavePaymentAccounts: (
+        buildingName: String,
+        bkashNumber: String,
+        bkashType: String,
+        nagadNumber: String,
+        nagadType: String,
+        rocketNumber: String,
+        rocketType: String,
+        bankDetails: String,
+        onDone: () -> Unit
+    ) -> Unit,
+    onRecordPayment: (
+        invoiceId: Long,
+        amount: Long,
+        method: PaymentMethod,
+        txRef: String,
+        senderPhone: String,
+        onDone: () -> Unit
+    ) -> Unit,
+    onApprovePayment: (paymentId: Long) -> Unit,
+    onRejectPayment: (paymentId: Long, reason: String, onDone: () -> Unit) -> Unit,
     onReversePayment: (paymentId: Long, reason: String, onDone: () -> Unit) -> Unit,
     onAddUtilityCharge: (invoiceId: Long, label: String, amount: Long, onDone: () -> Unit) -> Unit,
     onUpdateAmountDue: (invoiceId: Long, newAmountDue: Long, newDueDate: String, onDone: () -> Unit) -> Unit,
+    onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isAdmin = currentUser.role == UserRole.ADMIN
+    var showAccountsDialog by remember { mutableStateOf(false) }
     var paymentTarget by remember { mutableStateOf<InvoiceWithDetails?>(null) }
     var utilityTarget by remember { mutableStateOf<InvoiceWithDetails?>(null) }
     var editAmountTarget by remember { mutableStateOf<InvoiceWithDetails?>(null) }
     var reversalTarget by remember { mutableStateOf<RentPaymentEntity?>(null) }
+    var rejectTarget by remember { mutableStateOf<RentPaymentEntity?>(null) }
 
     Column(
         modifier = modifier
@@ -103,65 +135,97 @@ fun RentScreen(
         )
         Spacer(Modifier.height(12.dp))
 
-        if (isAdmin && invoices.isNotEmpty()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                TextButton(
-                    onClick = onGenerateMonthInvoices,
-                    modifier = Modifier.testTag("sync_month_invoices_btn")
-                ) {
-                    Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(strings.generateMonthInvoices)
-                }
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(bottom = 28.dp)
+        ) {
+            item {
+                PaymentAccountsCard(
+                    profile = buildingProfile,
+                    isAdmin = isAdmin,
+                    strings = strings,
+                    onEditAccounts = { showAccountsDialog = true },
+                    onCopied = onShowMessage
+                )
             }
-        }
 
-        if (invoices.isEmpty()) {
-            EmptyStateCard(
-                icon = Icons.Default.ReceiptLong,
-                title = strings.noInvoicesTitle,
-                subtitle = strings.noInvoicesHint,
-                action = if (isAdmin) {
-                    {
-                        Button(
+            if (isAdmin && invoices.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
                             onClick = onGenerateMonthInvoices,
-                            modifier = Modifier.testTag("generate_invoices_empty_btn")
+                            modifier = Modifier.testTag("sync_month_invoices_btn")
                         ) {
+                            Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
                             Text(strings.generateMonthInvoices)
                         }
                     }
-                } else null
-            )
-        } else {
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(bottom = 24.dp)
-            ) {
+                }
+            }
+
+            if (invoices.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        icon = Icons.Default.ReceiptLong,
+                        title = strings.noInvoicesTitle,
+                        subtitle = strings.noInvoicesHint,
+                        action = if (isAdmin) {
+                            {
+                                Button(
+                                    onClick = onGenerateMonthInvoices,
+                                    modifier = Modifier.testTag("generate_invoices_empty_btn")
+                                ) {
+                                    Text(strings.generateMonthInvoices)
+                                }
+                            }
+                        } else null
+                    )
+                }
+            } else {
                 items(invoices, key = { it.invoice.id }) { details ->
                     InvoiceCard(
                         details = details,
                         isAdmin = isAdmin,
                         strings = strings,
-                        onRecordPayment = { paymentTarget = details },
+                        onRecordOrSubmitPayment = { paymentTarget = details },
                         onAddUtility = { utilityTarget = details },
                         onEditAmountDue = { editAmountTarget = details },
-                        onReversePayment = { payment -> reversalTarget = payment }
+                        onApprovePayment = onApprovePayment,
+                        onRejectPayment = { p -> rejectTarget = p },
+                        onReversePayment = { p -> reversalTarget = p }
                     )
                 }
             }
         }
     }
 
+    if (showAccountsDialog && isAdmin) {
+        PaymentAccountsSetupDialog(
+            initial = buildingProfile,
+            strings = strings,
+            onDismiss = { showAccountsDialog = false },
+            onSave = { name, bkash, bkashType, nagad, nagadType, rocket, rocketType, bank ->
+                onSavePaymentAccounts(name, bkash, bkashType, nagad, nagadType, rocket, rocketType, bank) {
+                    showAccountsDialog = false
+                }
+            }
+        )
+    }
+
     paymentTarget?.let { target ->
         RecordPaymentDialog(
             details = target,
+            profile = buildingProfile,
+            isAdmin = isAdmin,
             strings = strings,
+            onCopied = onShowMessage,
             onDismiss = { paymentTarget = null },
-            onConfirm = { amount, method, ref ->
-                onRecordPayment(target.invoice.id, amount, method, ref) {
+            onConfirm = { amount, method, ref, senderPhone ->
+                onRecordPayment(target.invoice.id, amount, method, ref, senderPhone) {
                     paymentTarget = null
                 }
             }
@@ -190,6 +254,38 @@ fun RentScreen(
                 onUpdateAmountDue(target.invoice.id, newAmount, newDueDate) {
                     editAmountTarget = null
                 }
+            }
+        )
+    }
+
+    rejectTarget?.let { payment ->
+        var reason by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { rejectTarget = null },
+            title = { Text(strings.rejectPaymentTitle, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "${DateUtils.formatBdt(payment.amount)} (${methodLabel(payment.method, strings)} • ${payment.transactionRef})",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontFamily = MonoFontFamily
+                    )
+                    OutlinedTextField(
+                        value = reason,
+                        onValueChange = { reason = it },
+                        label = { Text(strings.rejectReasonLabel) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = { onRejectPayment(payment.id, reason) { rejectTarget = null } }
+                ) { Text(strings.rejectBtn) }
+            },
+            dismissButton = {
+                TextButton(onClick = { rejectTarget = null }) { Text(strings.cancel) }
             }
         )
     }
@@ -235,12 +331,15 @@ private fun InvoiceCard(
     details: InvoiceWithDetails,
     isAdmin: Boolean,
     strings: AppStrings,
-    onRecordPayment: () -> Unit,
+    onRecordOrSubmitPayment: () -> Unit,
     onAddUtility: () -> Unit,
     onEditAmountDue: () -> Unit,
+    onApprovePayment: (Long) -> Unit,
+    onRejectPayment: (RentPaymentEntity) -> Unit,
     onReversePayment: (RentPaymentEntity) -> Unit
 ) {
-    var expanded by remember { mutableStateOf(!isAdmin) }
+    val pendingPayments = details.payments.filter { it.status == PaymentStatus.PENDING }
+    var expanded by remember { mutableStateOf(!isAdmin || pendingPayments.isNotEmpty()) }
     val reversedIds = remember(details.payments) {
         details.payments.mapNotNull { it.reversedPaymentId }.toSet()
     }
@@ -251,7 +350,10 @@ private fun InvoiceCard(
             .testTag("invoice_card_${details.tenancy.flatNumber}"),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f))
+        border = BorderStroke(
+            1.dp,
+            if (pendingPayments.isNotEmpty()) Color(0xFFD97706) else MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+        )
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -298,6 +400,22 @@ private fun InvoiceCard(
                 }
             }
 
+            if (pendingPayments.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0xFFFEF3C7)
+                ) {
+                    Text(
+                        text = "${pendingPayments.size} ${strings.pendingVerificationBadge}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF92400E),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
             Spacer(Modifier.height(12.dp))
 
             Row(
@@ -313,14 +431,14 @@ private fun InvoiceCard(
                 )
             }
 
+            Spacer(Modifier.height(12.dp))
             if (isAdmin) {
-                Spacer(Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
-                        onClick = onRecordPayment,
+                        onClick = onRecordOrSubmitPayment,
                         modifier = Modifier
                             .weight(1.2f)
                             .testTag("record_payment_btn_${details.tenancy.flatNumber}"),
@@ -349,6 +467,17 @@ private fun InvoiceCard(
                             tint = MaterialTheme.colorScheme.primary
                         )
                     }
+                }
+            } else if (details.balanceRemaining > 0L) {
+                Button(
+                    onClick = onRecordOrSubmitPayment,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("submit_payment_btn_${details.tenancy.flatNumber}")
+                ) {
+                    Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(strings.submitPaymentProofBtn)
                 }
             }
 
@@ -404,71 +533,129 @@ private fun InvoiceCard(
                         details.payments.forEach { payment ->
                             val isReversal = payment.amount < 0L || payment.reversedPaymentId != null
                             val alreadyReversed = reversedIds.contains(payment.id)
+                            val isPending = payment.status == PaymentStatus.PENDING
+                            val isRejected = payment.status == PaymentStatus.REJECTED
+
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                color = when {
+                                    isPending -> Color(0xFFFEF3C7).copy(alpha = 0.65f)
+                                    isRejected -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                text = DateUtils.formatBdt(payment.amount),
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontFamily = MonoFontFamily,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (isReversal) MaterialTheme.colorScheme.error else Color(0xFF15803D)
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(
-                                                text = methodLabel(payment.method, strings),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            if (isReversal) {
-                                                Spacer(Modifier.width(6.dp))
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Text(
-                                                    text = "(${strings.reversalEntryTag})",
+                                                    text = DateUtils.formatBdt(payment.amount),
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontFamily = MonoFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = when {
+                                                        isReversal || isRejected -> MaterialTheme.colorScheme.error
+                                                        isPending -> Color(0xFFB45309)
+                                                        else -> Color(0xFF15803D)
+                                                    }
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    text = methodLabel(payment.method, strings),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                if (isPending) {
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(
+                                                        text = "(${strings.statusPending})",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color(0xFFB45309)
+                                                    )
+                                                } else if (isRejected) {
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(
+                                                        text = "(${strings.statusRejected})",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.error
+                                                    )
+                                                } else if (isReversal) {
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(
+                                                        text = "(${strings.reversalEntryTag})",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.error
+                                                    )
+                                                } else if (alreadyReversed) {
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(
+                                                        text = "(${strings.reversedTag})",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                            val senderText = if (payment.senderPhone.isNotBlank()) "From: ${payment.senderPhone} • " else ""
+                                            Text(
+                                                text = "${senderText}Trx: ${payment.transactionRef} • ${DateUtils.formatDateTime(payment.createdAt)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (!payment.reversalReason.isNullOrBlank()) {
+                                                Text(
+                                                    text = "${strings.reversalReason}: ${payment.reversalReason}",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.error
                                                 )
-                                            } else if (alreadyReversed) {
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(
-                                                    text = "(${strings.reversedTag})",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
                                             }
                                         }
-                                        Text(
-                                            text = "Ref: ${payment.transactionRef} • ${DateUtils.formatDateTime(payment.createdAt)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        if (!payment.reversalReason.isNullOrBlank()) {
-                                            Text(
-                                                text = "${strings.reversalReason}: ${payment.reversalReason}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.error
-                                            )
+                                        if (isAdmin && !isPending && !isRejected && !isReversal && !alreadyReversed) {
+                                            TextButton(onClick = { onReversePayment(payment) }) {
+                                                Icon(
+                                                    Icons.Default.Undo,
+                                                    contentDescription = strings.reversePayment,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(strings.reversePayment, style = MaterialTheme.typography.labelSmall)
+                                            }
                                         }
                                     }
-                                    if (isAdmin && !isReversal && !alreadyReversed) {
-                                        TextButton(onClick = { onReversePayment(payment) }) {
-                                            Icon(
-                                                Icons.Default.Undo,
-                                                contentDescription = strings.reversePayment,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(Modifier.width(4.dp))
-                                            Text(strings.reversePayment, style = MaterialTheme.typography.labelSmall)
+
+                                    if (isAdmin && isPending) {
+                                        Spacer(Modifier.height(8.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                onClick = { onApprovePayment(payment.id) },
+                                                modifier = Modifier.weight(1f),
+                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF15803D)),
+                                                contentPadding = PaddingValues(vertical = 6.dp)
+                                            ) {
+                                                Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(strings.approveBtn, style = MaterialTheme.typography.labelMedium)
+                                            }
+                                            OutlinedButton(
+                                                onClick = { onRejectPayment(payment) },
+                                                modifier = Modifier.weight(1f),
+                                                contentPadding = PaddingValues(vertical = 6.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Close,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(strings.rejectBtn, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
+                                            }
                                         }
                                     }
                                 }
@@ -499,10 +686,11 @@ private fun AmountColumn(label: String, amount: Long, color: Color = MaterialThe
     }
 }
 
-private fun methodLabel(method: PaymentMethod, strings: AppStrings): String = when (method) {
+fun methodLabel(method: PaymentMethod, strings: AppStrings): String = when (method) {
     PaymentMethod.CASH -> strings.methodCash
     PaymentMethod.BKASH -> strings.methodBkash
     PaymentMethod.NAGAD -> strings.methodNagad
+    PaymentMethod.ROCKET -> strings.methodRocket
     PaymentMethod.BANK -> strings.methodBank
 }
 
@@ -510,21 +698,41 @@ private fun methodLabel(method: PaymentMethod, strings: AppStrings): String = wh
 @Composable
 private fun RecordPaymentDialog(
     details: InvoiceWithDetails,
+    profile: BuildingProfileEntity?,
+    isAdmin: Boolean,
     strings: AppStrings,
+    onCopied: (String) -> Unit,
     onDismiss: () -> Unit,
-    onConfirm: (amount: Long, method: PaymentMethod, txRef: String) -> Unit
+    onConfirm: (amount: Long, method: PaymentMethod, txRef: String, senderPhone: String) -> Unit
 ) {
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
     var amountText by remember {
         mutableStateOf(
             (if (details.balanceRemaining > 0L) details.balanceRemaining else details.invoice.amountDue).toString()
         )
     }
     var method by remember { mutableStateOf(PaymentMethod.BKASH) }
+    var senderPhone by remember { mutableStateOf(if (isAdmin) "" else details.tenant.phone) }
     var txRef by remember { mutableStateOf("") }
+
+    val activeAccountInfo = when (method) {
+        PaymentMethod.BKASH -> profile?.bkashNumber?.takeIf { it.isNotBlank() }?.let { "$it (${profile.bkashType})" }
+        PaymentMethod.NAGAD -> profile?.nagadNumber?.takeIf { it.isNotBlank() }?.let { "$it (${profile.nagadType})" }
+        PaymentMethod.ROCKET -> profile?.rocketNumber?.takeIf { it.isNotBlank() }?.let { "$it (${profile.rocketType})" }
+        PaymentMethod.BANK -> profile?.bankDetails?.takeIf { it.isNotBlank() }
+        PaymentMethod.CASH -> null
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("${strings.recordPayment} (${details.tenancy.flatNumber})", fontWeight = FontWeight.Bold) },
+        title = {
+            Text(
+                text = if (isAdmin) "${strings.recordPayment} (${details.tenancy.flatNumber})"
+                else "${strings.submitPaymentProofBtn} (${details.tenancy.flatNumber})",
+                fontWeight = FontWeight.Bold
+            )
+        },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -556,6 +764,61 @@ private fun RecordPaymentDialog(
                         )
                     }
                 }
+
+                if (activeAccountInfo != null) {
+                    val accent = when (method) {
+                        PaymentMethod.BKASH -> BkashColor
+                        PaymentMethod.NAGAD -> NagadColor
+                        PaymentMethod.ROCKET -> RocketColor
+                        else -> BankColor
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = accent.copy(alpha = 0.08f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${strings.sendMoneyToLabel} ${methodLabel(method, strings)}:",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accent,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = activeAccountInfo,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            IconButton(onClick = {
+                                val rawNum = activeAccountInfo.substringBefore(" (").trim()
+                                clipboard.setText(AnnotatedString(rawNum))
+                                onCopied("${methodLabel(method, strings)} ${strings.copiedLabel}")
+                            }) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = accent, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
+                if (method == PaymentMethod.BKASH || method == PaymentMethod.NAGAD || method == PaymentMethod.ROCKET) {
+                    OutlinedTextField(
+                        value = senderPhone,
+                        onValueChange = { senderPhone = it },
+                        label = { Text(strings.senderNumberLabel) },
+                        placeholder = { Text("01XXXXXXXXX") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
                 OutlinedTextField(
                     value = txRef,
                     onValueChange = { txRef = it },
@@ -570,9 +833,9 @@ private fun RecordPaymentDialog(
             Button(
                 onClick = {
                     val amt = amountText.toLongOrNull() ?: 0L
-                    onConfirm(amt, method, txRef)
+                    onConfirm(amt, method, txRef, senderPhone)
                 }
-            ) { Text(strings.save) }
+            ) { Text(if (isAdmin) strings.save else strings.send) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(strings.cancel) }

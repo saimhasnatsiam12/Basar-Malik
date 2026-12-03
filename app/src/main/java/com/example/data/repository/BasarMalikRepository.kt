@@ -1,6 +1,8 @@
 package com.example.data.repository
 
+import androidx.room.withTransaction
 import com.example.data.local.BasarMalikDatabase
+import com.example.data.local.BuildingProfileEntity
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.NoticeEntity
 import com.example.data.local.RentInvoiceEntity
@@ -14,18 +16,39 @@ import com.example.data.model.InvoiceStatus
 import com.example.data.model.InvoiceWithDetails
 import com.example.data.model.NoticeCategory
 import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentStatus
 import com.example.data.model.PrivateChatThreadSummary
 import com.example.data.model.TenantWithTenancy
 import com.example.data.model.UserRole
 import com.example.data.prefs.SessionPreferences
+import com.example.data.remote.AddLineItemRequest
+import com.example.data.remote.BackendApiService
+import com.example.data.remote.CreateMessageRequest
+import com.example.data.remote.CreateNoticeRequest
+import com.example.data.remote.CreatePaymentRequest
+import com.example.data.remote.CreateTenantRequest
+import com.example.data.remote.GenerateInvoicesRequest
+import com.example.data.remote.JoinBuildingRequest
+import com.example.data.remote.LoginRequest
+import com.example.data.remote.PaymentAccountsRequest
+import com.example.data.remote.PinMessageRequest
+import com.example.data.remote.ReasonRequest
+import com.example.data.remote.ResetPasswordRequest
+import com.example.data.remote.SetupAdminRequest
+import com.example.data.remote.SyncStateResponse
+import com.example.data.remote.UpdateInvoiceRequest
+import com.example.data.remote.UpdateTenantRequest
 import com.example.data.security.DateUtils
 import com.example.data.security.PasswordHasher
 import com.example.data.security.PhoneUtils
 import com.example.notifications.NotificationHelper
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.withContext
+import kotlin.random.Random
 
 sealed class AuthResult {
     data class Success(val user: UserEntity) : AuthResult()
@@ -37,6 +60,7 @@ class BasarMalikRepository(
     private val prefs: SessionPreferences,
     private val notifications: NotificationHelper
 ) {
+    private val buildingDao = db.buildingProfileDao()
     private val userDao = db.userDao()
     private val tenancyDao = db.tenancyDao()
     private val rentDao = db.rentDao()
@@ -51,20 +75,199 @@ class BasarMalikRepository(
         return if (userId == null) flowOf(null) else userDao.observeById(userId)
     }
 
+    fun observeBuildingProfile(): Flow<BuildingProfileEntity?> = buildingDao.observeProfile()
+
+    private suspend fun getRemoteContext(): Pair<BackendApiService, String>? {
+        val url = prefs.backendUrl.first().trim()
+        val token = prefs.accessToken.first()?.trim()
+        if (url.isBlank() || token.isNullOrBlank()) return null
+        return BackendApiService.create(url) to "Bearer $token"
+    }
+
+    private suspend fun getRemoteApiOnly(): BackendApiService? {
+        val url = prefs.backendUrl.first().trim()
+        if (url.isBlank()) return null
+        return BackendApiService.create(url)
+    }
+
+    suspend fun syncFromServer(): Result<Unit> {
+        val (api, bearer) = getRemoteContext() ?: return Result.success(Unit)
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val snapshot = api.getSyncState(bearer)
+                applySnapshotToRoom(snapshot)
+            }
+        }
+    }
+
+    private suspend fun applySnapshotToRoom(snapshot: SyncStateResponse) {
+        val b = snapshot.building
+        val profile = BuildingProfileEntity(
+            id = 1L,
+            buildingName = b.name.ifBlank { "Basar Malik" },
+            inviteCode = b.invite_code,
+            adminName = b.admin_name,
+            adminPhone = b.admin_phone,
+            bkashNumber = b.bkash_number,
+            bkashType = b.bkash_type.ifBlank { "Personal" },
+            nagadNumber = b.nagad_number,
+            nagadType = b.nagad_type.ifBlank { "Personal" },
+            rocketNumber = b.rocket_number,
+            rocketType = b.rocket_type.ifBlank { "Personal" },
+            bankDetails = b.bank_details,
+            updatedAt = System.currentTimeMillis()
+        )
+        val users = snapshot.users.map { dto ->
+            UserEntity(
+                id = dto.id,
+                fullName = dto.full_name,
+                phone = dto.phone,
+                passwordHash = "",
+                role = runCatching { UserRole.valueOf(dto.role) }.getOrDefault(UserRole.TENANT),
+                isActive = dto.is_active,
+                createdAt = dto.created_at
+            )
+        }
+        val tenancies = snapshot.tenancies.map { dto ->
+            TenancyEntity(
+                id = dto.id,
+                userId = dto.user_id,
+                flatNumber = dto.flat_number,
+                membersCount = dto.members_count,
+                moveInDate = dto.move_in_date,
+                moveOutDate = dto.move_out_date,
+                monthlyRent = dto.monthly_rent,
+                isActive = dto.is_active,
+                createdAt = dto.created_at
+            )
+        }
+        val invoices = snapshot.invoices.map { dto ->
+            RentInvoiceEntity(
+                id = dto.id,
+                tenancyId = dto.tenancy_id,
+                month = dto.month,
+                amountDue = dto.amount_due,
+                dueDate = dto.due_date,
+                createdAt = dto.created_at
+            )
+        }
+        val lineItems = snapshot.line_items.map { dto ->
+            RentInvoiceLineItemEntity(
+                id = dto.id,
+                invoiceId = dto.invoice_id,
+                label = dto.label,
+                amount = dto.amount
+            )
+        }
+        val payments = snapshot.payments.map { dto ->
+            RentPaymentEntity(
+                id = dto.id,
+                invoiceId = dto.invoice_id,
+                amount = dto.amount,
+                method = runCatching { PaymentMethod.valueOf(dto.method) }.getOrDefault(PaymentMethod.CASH),
+                status = runCatching { PaymentStatus.valueOf(dto.status) }.getOrDefault(PaymentStatus.VERIFIED),
+                senderPhone = dto.sender_phone,
+                transactionRef = dto.transaction_ref,
+                recordedByUserId = dto.recorded_by_user_id,
+                reversedPaymentId = dto.reversed_payment_id,
+                reversalReason = dto.reversal_reason,
+                createdAt = dto.created_at
+            )
+        }
+        val messages = snapshot.messages.map { dto ->
+            ChatMessageEntity(
+                id = dto.id,
+                channelType = runCatching { ChatChannel.valueOf(dto.channel_type) }.getOrDefault(ChatChannel.GROUP),
+                tenantUserId = dto.tenant_user_id,
+                senderUserId = dto.sender_user_id,
+                senderName = dto.sender_name,
+                senderFlat = dto.sender_flat,
+                senderRole = runCatching { UserRole.valueOf(dto.sender_role) }.getOrDefault(UserRole.TENANT),
+                content = dto.content,
+                isPinned = dto.is_pinned,
+                isReadByAdmin = dto.is_read_by_admin,
+                isReadByTenant = dto.is_read_by_tenant,
+                createdAt = dto.created_at
+            )
+        }
+        val notices = snapshot.notices.map { dto ->
+            NoticeEntity(
+                id = dto.id,
+                title = dto.title,
+                body = dto.body,
+                category = runCatching { NoticeCategory.valueOf(dto.category) }.getOrDefault(NoticeCategory.GENERAL),
+                createdByUserId = dto.created_by_user_id,
+                isPinned = dto.is_pinned,
+                createdAt = dto.created_at
+            )
+        }
+
+        db.withTransaction {
+            rentDao.clearAllPayments()
+            rentDao.clearAllLineItems()
+            rentDao.clearAllInvoices()
+            tenancyDao.clearAll()
+            chatDao.clearAll()
+            noticeDao.clearAll()
+            userDao.clearAll()
+            buildingDao.clearAll()
+
+            buildingDao.upsert(profile)
+            userDao.insertAll(users)
+            tenancyDao.insertAll(tenancies)
+            rentDao.insertInvoices(invoices)
+            rentDao.insertLineItems(lineItems)
+            rentDao.insertPayments(payments)
+            chatDao.insertAll(messages)
+            noticeDao.insertAll(notices)
+        }
+    }
+
+    // --- Auth & Building Connection ---
+
     suspend fun createInitialAdmin(
         fullName: String,
         rawPhone: String,
-        password: String
+        password: String,
+        buildingName: String = "Basar Malik"
     ): AuthResult {
-        if (userDao.getAdmin() != null) {
-            return AuthResult.Error("Admin account already exists")
-        }
         val phone = PhoneUtils.normalizeBdPhone(rawPhone)
-        if (!PhoneUtils.isValidBdPhone(phone)) {
-            return AuthResult.Error("INVALID_PHONE")
+        if (!PhoneUtils.isValidBdPhone(phone)) return AuthResult.Error("INVALID_PHONE")
+        if (password.length < 4) return AuthResult.Error("SHORT_PASSWORD")
+
+        val remoteApi = getRemoteApiOnly()
+        if (remoteApi != null) {
+            return withContext(Dispatchers.IO) {
+                try {
+                    val res = remoteApi.setupAdmin(
+                        SetupAdminRequest(
+                            building_name = buildingName.trim().ifBlank { "Basar Malik" },
+                            full_name = fullName.trim(),
+                            phone = phone,
+                            password = password
+                        )
+                    )
+                    prefs.setSession(res.user.id, res.access_token)
+                    val snapshot = remoteApi.getSyncState("Bearer ${res.access_token}")
+                    applySnapshotToRoom(snapshot)
+                    val created = userDao.getById(res.user.id) ?: UserEntity(
+                        id = res.user.id,
+                        fullName = res.user.fullNameSafe(),
+                        phone = res.user.phone,
+                        passwordHash = "",
+                        role = UserRole.ADMIN,
+                        isActive = true
+                    )
+                    AuthResult.Success(created)
+                } catch (err: Exception) {
+                    AuthResult.Error(BackendApiService.extractErrorDetail(err))
+                }
+            }
         }
-        if (password.length < 4) {
-            return AuthResult.Error("SHORT_PASSWORD")
+
+        // Local-only mode
+        if (userDao.getAdmin() != null) {
+            return AuthResult.Error("ADMIN_EXISTS_LOCAL")
         }
         val admin = UserEntity(
             fullName = fullName.trim(),
@@ -75,8 +278,103 @@ class BasarMalikRepository(
         )
         val id = userDao.insert(admin)
         val created = admin.copy(id = id)
-        prefs.setLoggedInUserId(id)
+        val existingProfile = buildingDao.getProfile()
+        val inviteCode = existingProfile?.inviteCode?.takeIf { it.isNotBlank() }
+            ?: "BM-${Random.nextInt(1000, 9999)}"
+        buildingDao.upsert(
+            BuildingProfileEntity(
+                id = 1L,
+                buildingName = buildingName.trim().ifBlank { "Basar Malik" },
+                inviteCode = inviteCode,
+                adminName = created.fullName,
+                adminPhone = created.phone,
+                bkashNumber = existingProfile?.bkashNumber ?: "",
+                bkashType = existingProfile?.bkashType ?: "Personal",
+                nagadNumber = existingProfile?.nagadNumber ?: "",
+                nagadType = existingProfile?.nagadType ?: "Personal",
+                rocketNumber = existingProfile?.rocketNumber ?: "",
+                rocketType = existingProfile?.rocketType ?: "Personal",
+                bankDetails = existingProfile?.bankDetails ?: ""
+            )
+        )
+        prefs.setSession(id, null)
         return AuthResult.Success(created)
+    }
+
+    suspend fun joinBuildingAsMember(
+        inviteCode: String,
+        fullName: String,
+        rawPhone: String,
+        password: String,
+        flatNumber: String,
+        membersCount: Int
+    ): AuthResult {
+        val code = inviteCode.trim().uppercase()
+        if (code.isBlank()) return AuthResult.Error("INVALID_INVITE_CODE")
+        val phone = PhoneUtils.normalizeBdPhone(rawPhone)
+        if (!PhoneUtils.isValidBdPhone(phone)) return AuthResult.Error("INVALID_PHONE")
+        if (password.length < 4) return AuthResult.Error("SHORT_PASSWORD")
+        if (fullName.isBlank() || flatNumber.isBlank()) return AuthResult.Error("FIELDS_REQUIRED")
+
+        val remoteApi = getRemoteApiOnly()
+        if (remoteApi != null) {
+            return withContext(Dispatchers.IO) {
+                try {
+                    val res = remoteApi.joinBuilding(
+                        JoinBuildingRequest(
+                            invite_code = code,
+                            full_name = fullName.trim(),
+                            phone = phone,
+                            password = password,
+                            flat_number = flatNumber.trim().uppercase(),
+                            members_count = membersCount.coerceAtLeast(1)
+                        )
+                    )
+                    prefs.setSession(res.user.id, res.access_token)
+                    val snapshot = remoteApi.getSyncState("Bearer ${res.access_token}")
+                    applySnapshotToRoom(snapshot)
+                    val member = userDao.getById(res.user.id) ?: UserEntity(
+                        id = res.user.id,
+                        fullName = res.user.full_name,
+                        phone = res.user.phone,
+                        passwordHash = "",
+                        role = UserRole.TENANT,
+                        isActive = true
+                    )
+                    AuthResult.Success(member)
+                } catch (err: Exception) {
+                    AuthResult.Error(BackendApiService.extractErrorDetail(err))
+                }
+            }
+        }
+
+        // Local-only mode: match building invite code on this device
+        val profile = buildingDao.getProfile()
+        if (profile == null || profile.inviteCode.uppercase() != code) {
+            return AuthResult.Error("CONNECT_SERVER_FOR_MULTI_PHONE")
+        }
+        if (userDao.getByPhone(phone) != null) {
+            return AuthResult.Error("Phone number already registered")
+        }
+        val member = UserEntity(
+            fullName = fullName.trim(),
+            phone = phone,
+            passwordHash = PasswordHasher.hash(password),
+            role = UserRole.TENANT,
+            isActive = true
+        )
+        val userId = userDao.insert(member)
+        val tenancy = TenancyEntity(
+            userId = userId,
+            flatNumber = flatNumber.trim().uppercase(),
+            membersCount = membersCount.coerceAtLeast(1),
+            moveInDate = DateUtils.todayIso(),
+            monthlyRent = 0L,
+            isActive = true
+        )
+        tenancyDao.insert(tenancy)
+        prefs.setSession(userId, null)
+        return AuthResult.Success(member.copy(id = userId))
     }
 
     suspend fun login(rawPhone: String, password: String): AuthResult {
@@ -84,6 +382,30 @@ class BasarMalikRepository(
         if (!PhoneUtils.isValidBdPhone(phone)) {
             return AuthResult.Error("INVALID_PHONE")
         }
+
+        val remoteApi = getRemoteApiOnly()
+        if (remoteApi != null) {
+            return withContext(Dispatchers.IO) {
+                try {
+                    val res = remoteApi.login(LoginRequest(phone = phone, password = password))
+                    prefs.setSession(res.user.id, res.access_token)
+                    val snapshot = remoteApi.getSyncState("Bearer ${res.access_token}")
+                    applySnapshotToRoom(snapshot)
+                    val loggedIn = userDao.getById(res.user.id) ?: UserEntity(
+                        id = res.user.id,
+                        fullName = res.user.full_name,
+                        phone = res.user.phone,
+                        passwordHash = "",
+                        role = runCatching { UserRole.valueOf(res.user.role) }.getOrDefault(UserRole.TENANT),
+                        isActive = res.user.is_active
+                    )
+                    AuthResult.Success(loggedIn)
+                } catch (err: Exception) {
+                    AuthResult.Error(BackendApiService.extractErrorDetail(err))
+                }
+            }
+        }
+
         val user = userDao.getByPhone(phone) ?: return AuthResult.Error("INVALID_CREDENTIALS")
         if (!user.isActive) {
             return AuthResult.Error("DEACTIVATED")
@@ -91,7 +413,7 @@ class BasarMalikRepository(
         if (!PasswordHasher.verify(password, user.passwordHash)) {
             return AuthResult.Error("INVALID_CREDENTIALS")
         }
-        prefs.setLoggedInUserId(user.id)
+        prefs.setSession(user.id, null)
         return AuthResult.Success(user)
     }
 
@@ -99,7 +421,83 @@ class BasarMalikRepository(
         prefs.setLoggedInUserId(null)
     }
 
-    // --- Tenants Management (ADMIN only) ---
+    // --- Payment Accounts (bKash, Nagad, Rocket, Bank) ---
+
+    suspend fun updatePaymentAccounts(
+        actorId: Long,
+        buildingName: String,
+        bkashNumber: String,
+        bkashType: String,
+        nagadNumber: String,
+        nagadType: String,
+        rocketNumber: String,
+        rocketType: String,
+        bankDetails: String
+    ): Result<Unit> {
+        val actor = userDao.getById(actorId)
+            ?: return Result.failure(IllegalStateException("Unauthorized"))
+        if (actor.role != UserRole.ADMIN || !actor.isActive) {
+            return Result.failure(IllegalStateException("Only Admin can configure payment numbers"))
+        }
+
+        val cleanBkash = normalizeOptionalWallet(bkashNumber)
+        val cleanNagad = normalizeOptionalWallet(nagadNumber)
+        val cleanRocket = normalizeOptionalWallet(rocketNumber)
+
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    api.updatePaymentAccounts(
+                        bearer,
+                        PaymentAccountsRequest(
+                            building_name = buildingName.trim().ifBlank { null },
+                            bkash_number = cleanBkash,
+                            bkash_type = bkashType.trim().ifBlank { "Personal" },
+                            nagad_number = cleanNagad,
+                            nagad_type = nagadType.trim().ifBlank { "Personal" },
+                            rocket_number = cleanRocket,
+                            rocket_type = rocketType.trim().ifBlank { "Personal" },
+                            bank_details = bankDetails.trim()
+                        )
+                    )
+                    val snapshot = api.getSyncState(bearer)
+                    applySnapshotToRoom(snapshot)
+                }
+            }
+        }
+
+        val existing = buildingDao.getProfile()
+        buildingDao.upsert(
+            BuildingProfileEntity(
+                id = 1L,
+                buildingName = buildingName.trim().ifBlank { existing?.buildingName ?: "Basar Malik" },
+                inviteCode = existing?.inviteCode?.ifBlank { "BM-${Random.nextInt(1000, 9999)}" }
+                    ?: "BM-${Random.nextInt(1000, 9999)}",
+                adminName = existing?.adminName?.ifBlank { actor.fullName } ?: actor.fullName,
+                adminPhone = existing?.adminPhone?.ifBlank { actor.phone } ?: actor.phone,
+                bkashNumber = cleanBkash,
+                bkashType = bkashType.trim().ifBlank { "Personal" },
+                nagadNumber = cleanNagad,
+                nagadType = nagadType.trim().ifBlank { "Personal" },
+                rocketNumber = cleanRocket,
+                rocketType = rocketType.trim().ifBlank { "Personal" },
+                bankDetails = bankDetails.trim(),
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        return Result.success(Unit)
+    }
+
+    private fun normalizeOptionalWallet(raw: String): String {
+        val t = raw.trim()
+        if (t.isBlank()) return ""
+        val normalized = PhoneUtils.normalizeBdPhone(t)
+        return if (PhoneUtils.isValidBdPhone(normalized)) normalized else t
+    }
+
+    // --- Tenants / Members Management (ADMIN only) ---
 
     fun observeTenantsWithTenancy(): Flow<List<TenantWithTenancy>> {
         return combine(
@@ -127,7 +525,7 @@ class BasarMalikRepository(
         val actor = userDao.getById(actorId)
             ?: return Result.failure(IllegalStateException("Unauthorized"))
         if (actor.role != UserRole.ADMIN || !actor.isActive) {
-            return Result.failure(IllegalStateException("Only active Admin can create tenant accounts"))
+            return Result.failure(IllegalStateException("Only active Admin can create member accounts"))
         }
         val phone = PhoneUtils.normalizeBdPhone(rawPhone)
         if (!PhoneUtils.isValidBdPhone(phone)) {
@@ -136,6 +534,33 @@ class BasarMalikRepository(
         if (password.length < 4) {
             return Result.failure(IllegalArgumentException("SHORT_PASSWORD"))
         }
+
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    api.createTenant(
+                        bearer,
+                        CreateTenantRequest(
+                            full_name = fullName.trim(),
+                            phone = phone,
+                            password = password,
+                            flat_number = flatNumber.trim().uppercase(),
+                            members_count = membersCount.coerceAtLeast(1),
+                            move_in_date = moveInDate.ifBlank { DateUtils.todayIso() },
+                            monthly_rent = monthlyRent.coerceAtLeast(0L)
+                        )
+                    )
+                    val snapshot = api.getSyncState(bearer)
+                    applySnapshotToRoom(snapshot)
+                    val u = userDao.getByPhone(phone)!!
+                    val t = tenancyDao.getLatestTenancyForUser(u.id)!!
+                    TenantWithTenancy(u, t)
+                }
+            }
+        }
+
         if (userDao.getByPhone(phone) != null) {
             return Result.failure(IllegalArgumentException("Phone number already registered"))
         }
@@ -157,10 +582,7 @@ class BasarMalikRepository(
             isActive = true
         )
         val tenancyId = tenancyDao.insert(tenancy)
-
-        // Ensure current month invoice exists for newly added tenant
         ensureInvoiceForTenancy(tenancy.copy(id = tenancyId), DateUtils.currentMonth())
-
         return Result.success(TenantWithTenancy(user.copy(id = userId), tenancy.copy(id = tenancyId)))
     }
 
@@ -178,15 +600,37 @@ class BasarMalikRepository(
         if (actor?.role != UserRole.ADMIN || !actor.isActive) {
             return Result.failure(IllegalStateException("Admin permission required"))
         }
-        val tenancy = tenancyDao.getById(tenancyId)
-            ?: return Result.failure(IllegalArgumentException("Tenancy not found"))
-        val user = userDao.getById(tenancy.userId)
-            ?: return Result.failure(IllegalArgumentException("User not found"))
-
         val phone = PhoneUtils.normalizeBdPhone(rawPhone)
         if (!PhoneUtils.isValidBdPhone(phone)) {
             return Result.failure(IllegalArgumentException("INVALID_PHONE"))
         }
+
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    api.updateTenant(
+                        bearer,
+                        tenancyId,
+                        UpdateTenantRequest(
+                            full_name = fullName.trim(),
+                            phone = phone,
+                            flat_number = flatNumber.trim().uppercase(),
+                            members_count = membersCount.coerceAtLeast(1),
+                            move_in_date = moveInDate.trim(),
+                            monthly_rent = monthlyRent.coerceAtLeast(0L)
+                        )
+                    )
+                    applySnapshotToRoom(api.getSyncState(bearer))
+                }
+            }
+        }
+
+        val tenancy = tenancyDao.getById(tenancyId)
+            ?: return Result.failure(IllegalArgumentException("Tenancy not found"))
+        val user = userDao.getById(tenancy.userId)
+            ?: return Result.failure(IllegalArgumentException("User not found"))
         val existingByPhone = userDao.getByPhone(phone)
         if (existingByPhone != null && existingByPhone.id != user.id) {
             return Result.failure(IllegalArgumentException("Phone already belongs to another user"))
@@ -212,6 +656,18 @@ class BasarMalikRepository(
         if (newPassword.length < 4) {
             return Result.failure(IllegalArgumentException("SHORT_PASSWORD"))
         }
+
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    api.resetTenantPassword(bearer, tenantUserId, ResetPasswordRequest(newPassword))
+                    Unit
+                }
+            }
+        }
+
         val target = userDao.getById(tenantUserId)
             ?: return Result.failure(IllegalArgumentException("Tenant not found"))
         userDao.update(target.copy(passwordHash = PasswordHasher.hash(newPassword)))
@@ -223,24 +679,33 @@ class BasarMalikRepository(
         if (actor?.role != UserRole.ADMIN || !actor.isActive) {
             return Result.failure(IllegalStateException("Admin permission required"))
         }
+
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    api.endTenancy(bearer, tenancyId)
+                    applySnapshotToRoom(api.getSyncState(bearer))
+                }
+            }
+        }
+
         val tenancy = tenancyDao.getById(tenancyId)
             ?: return Result.failure(IllegalArgumentException("Tenancy not found"))
         val user = userDao.getById(tenancy.userId)
             ?: return Result.failure(IllegalArgumentException("User not found"))
-
-        // Deactivate account & tenancy while preserving all invoices, payments, and chat history
         tenancyDao.update(tenancy.copy(isActive = false, moveOutDate = DateUtils.todayIso()))
         userDao.update(user.copy(isActive = false))
         return Result.success(Unit)
     }
 
-    // --- Rent Invoices & Immutable Payments ---
+    // --- Rent Invoices & Payments ---
 
     fun observeInvoicesForMonth(viewer: UserEntity, month: String): Flow<List<InvoiceWithDetails>> {
         val invoicesFlow = if (viewer.role == UserRole.ADMIN) {
             rentDao.observeInvoicesForMonth(month)
         } else {
-            // Strict isolation: tenant NEVER sees another tenant's rent
             rentDao.observeInvoicesForTenantUser(viewer.id)
         }
 
@@ -273,7 +738,9 @@ class BasarMalikRepository(
                     }
                     val invoicePayments = paymentsByInvoice[invoice.id].orEmpty()
                     val lineItems = lineItemsByInvoice[invoice.id].orEmpty()
-                    val totalPaid = invoicePayments.sumOf { it.amount }
+                    val totalPaid = invoicePayments
+                        .filter { it.status == PaymentStatus.VERIFIED }
+                        .sumOf { it.amount }
                     val remaining = (invoice.amountDue - totalPaid).coerceAtLeast(0L)
                     val status = computeInvoiceStatus(invoice.amountDue, totalPaid, invoice.dueDate, today)
                     InvoiceWithDetails(
@@ -306,6 +773,18 @@ class BasarMalikRepository(
     }
 
     suspend fun generateInvoicesForMonth(month: String, notify: Boolean = true): Int {
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    val res = api.generateInvoices(bearer, GenerateInvoicesRequest(month))
+                    applySnapshotToRoom(api.getSyncState(bearer))
+                    res.created_count
+                }.getOrDefault(0)
+            }
+        }
+
         val activeTenancies = tenancyDao.getActiveTenancies()
         var createdCount = 0
         for (tenancy in activeTenancies) {
@@ -359,6 +838,18 @@ class BasarMalikRepository(
         if (label.isBlank() || amount <= 0L) {
             return Result.failure(IllegalArgumentException("Enter a valid charge label and amount"))
         }
+
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    api.addLineItem(bearer, invoiceId, AddLineItemRequest(label.trim(), amount))
+                    applySnapshotToRoom(api.getSyncState(bearer))
+                }
+            }
+        }
+
         val invoice = rentDao.getInvoiceById(invoiceId)
             ?: return Result.failure(IllegalArgumentException("Invoice not found"))
         rentDao.insertLineItem(
@@ -383,6 +874,18 @@ class BasarMalikRepository(
         if (newAmountDue < 0L) {
             return Result.failure(IllegalArgumentException("Amount due cannot be negative"))
         }
+
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    api.updateInvoice(bearer, invoiceId, UpdateInvoiceRequest(newAmountDue, newDueDate))
+                    applySnapshotToRoom(api.getSyncState(bearer))
+                }
+            }
+        }
+
         val invoice = rentDao.getInvoiceById(invoiceId)
             ?: return Result.failure(IllegalArgumentException("Invoice not found"))
 
@@ -431,26 +934,98 @@ class BasarMalikRepository(
         invoiceId: Long,
         amount: Long,
         method: PaymentMethod,
-        transactionRef: String
+        transactionRef: String,
+        senderPhone: String = ""
     ): Result<Unit> {
         val actor = userDao.getById(actorId)
-        if (actor?.role != UserRole.ADMIN || !actor.isActive) {
-            return Result.failure(IllegalStateException("Only Admin can record payments"))
+            ?: return Result.failure(IllegalStateException("Unauthorized"))
+        if (!actor.isActive) {
+            return Result.failure(IllegalStateException("Account inactive"))
         }
         if (amount <= 0L) {
             return Result.failure(IllegalArgumentException("Payment amount must be positive"))
         }
+
+        val isAdmin = actor.role == UserRole.ADMIN
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    api.createPayment(
+                        bearer,
+                        invoiceId,
+                        CreatePaymentRequest(
+                            amount = amount,
+                            method = method.name,
+                            transaction_ref = transactionRef.trim().ifBlank { method.name },
+                            sender_phone = senderPhone.trim()
+                        )
+                    )
+                    applySnapshotToRoom(api.getSyncState(bearer))
+                }
+            }
+        }
+
         rentDao.getInvoiceById(invoiceId)
             ?: return Result.failure(IllegalArgumentException("Invoice not found"))
-
         val payment = RentPaymentEntity(
             invoiceId = invoiceId,
             amount = amount,
             method = method,
+            status = if (isAdmin) PaymentStatus.VERIFIED else PaymentStatus.PENDING,
+            senderPhone = senderPhone.trim(),
             transactionRef = transactionRef.trim().ifBlank { method.name },
             recordedByUserId = actorId
         )
         rentDao.insertPayment(payment)
+        return Result.success(Unit)
+    }
+
+    suspend fun approvePayment(actorId: Long, paymentId: Long): Result<Unit> {
+        val actor = userDao.getById(actorId)
+        if (actor?.role != UserRole.ADMIN || !actor.isActive) {
+            return Result.failure(IllegalStateException("Only Admin can approve payments"))
+        }
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    api.approvePayment(bearer, paymentId)
+                    applySnapshotToRoom(api.getSyncState(bearer))
+                }
+            }
+        }
+        val p = rentDao.getPaymentById(paymentId)
+            ?: return Result.failure(IllegalArgumentException("Payment not found"))
+        rentDao.updatePayment(p.copy(status = PaymentStatus.VERIFIED))
+        return Result.success(Unit)
+    }
+
+    suspend fun rejectPayment(actorId: Long, paymentId: Long, reason: String): Result<Unit> {
+        val actor = userDao.getById(actorId)
+        if (actor?.role != UserRole.ADMIN || !actor.isActive) {
+            return Result.failure(IllegalStateException("Only Admin can reject payments"))
+        }
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    api.rejectPayment(bearer, paymentId, ReasonRequest(reason.trim()))
+                    applySnapshotToRoom(api.getSyncState(bearer))
+                }
+            }
+        }
+        val p = rentDao.getPaymentById(paymentId)
+            ?: return Result.failure(IllegalArgumentException("Payment not found"))
+        rentDao.updatePayment(
+            p.copy(
+                status = PaymentStatus.REJECTED,
+                reversalReason = reason.trim().ifBlank { "Rejected by Admin" }
+            )
+        )
         return Result.success(Unit)
     }
 
@@ -466,10 +1041,22 @@ class BasarMalikRepository(
         if (reason.isBlank()) {
             return Result.failure(IllegalArgumentException("Reversal reason is required"))
         }
+
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    api.reversePayment(bearer, originalPaymentId, ReasonRequest(reason.trim()))
+                    applySnapshotToRoom(api.getSyncState(bearer))
+                }
+            }
+        }
+
         val original = rentDao.getPaymentById(originalPaymentId)
             ?: return Result.failure(IllegalArgumentException("Original payment not found"))
-        if (original.amount <= 0L || original.reversedPaymentId != null) {
-            return Result.failure(IllegalStateException("Cannot reverse a reversal entry"))
+        if (original.amount <= 0L || original.reversedPaymentId != null || original.status != PaymentStatus.VERIFIED) {
+            return Result.failure(IllegalStateException("Cannot reverse this entry"))
         }
         if (rentDao.countReversalsFor(originalPaymentId) > 0) {
             return Result.failure(IllegalStateException("This payment has already been reversed"))
@@ -479,6 +1066,8 @@ class BasarMalikRepository(
             invoiceId = original.invoiceId,
             amount = -original.amount,
             method = original.method,
+            status = PaymentStatus.VERIFIED,
+            senderPhone = original.senderPhone,
             transactionRef = "REV-${original.transactionRef}",
             recordedByUserId = actorId,
             reversedPaymentId = original.id,
@@ -493,7 +1082,7 @@ class BasarMalikRepository(
     suspend fun runScheduledChecks(forceReminderCheck: Boolean = false): Int {
         val currentMonth = DateUtils.currentMonth()
         val lastInvoiceMonth = prefs.lastInvoiceMonth.first()
-        if (lastInvoiceMonth != currentMonth) {
+        if (lastInvoiceMonth != currentMonth && getRemoteContext() == null) {
             generateInvoicesForMonth(currentMonth, notify = true)
             prefs.setLastInvoiceMonth(currentMonth)
         }
@@ -508,7 +1097,9 @@ class BasarMalikRepository(
         val invoices = rentDao.getInvoicesForMonth(currentMonth)
         var overdueCount = 0
         for (invoice in invoices) {
-            val paid = rentDao.getPaymentsForInvoice(invoice.id).sumOf { it.amount }
+            val paid = rentDao.getPaymentsForInvoice(invoice.id)
+                .filter { it.status == PaymentStatus.VERIFIED }
+                .sumOf { it.amount }
             val status = computeInvoiceStatus(invoice.amountDue, paid, invoice.dueDate, todayIso)
             if (status == InvoiceStatus.DUE || status == InvoiceStatus.OVERDUE || status == InvoiceStatus.PARTIAL) {
                 overdueCount++
@@ -525,7 +1116,7 @@ class BasarMalikRepository(
         return overdueCount
     }
 
-    // --- Group & Private Chat (with active & permission checks) ---
+    // --- Group & Private Chat ---
 
     fun observeGroupMessages(): Flow<List<ChatMessageEntity>> = chatDao.observeGroupMessages()
 
@@ -551,7 +1142,6 @@ class BasarMalikRepository(
 
             tenants.map { tenant ->
                 val threadMsgs = msgsByTenant[tenant.id].orEmpty()
-                val unread = threadMsgs.count { !it.isReadByAdmin && it.senderUserId != tenant.id == false }
                 PrivateChatThreadSummary(
                     tenantUser = tenant,
                     tenancy = tenancyByUser[tenant.id],
@@ -573,6 +1163,18 @@ class BasarMalikRepository(
         if (!sender.isActive) {
             return Result.failure(IllegalStateException("Deactivated users cannot send messages"))
         }
+
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    api.sendMessage(bearer, CreateMessageRequest(ChatChannel.GROUP.name, null, text))
+                    applySnapshotToRoom(api.getSyncState(bearer))
+                }
+            }
+        }
+
         val flat = if (sender.role == UserRole.TENANT) {
             tenancyDao.getLatestTenancyForUser(sender.id)?.flatNumber
         } else null
@@ -609,11 +1211,21 @@ class BasarMalikRepository(
         if (!sender.isActive) {
             return Result.failure(IllegalStateException("Deactivated users cannot send messages"))
         }
-
-        // Security rule: tenants may ONLY post to their own 1-to-1 thread with Admin
         if (sender.role == UserRole.TENANT && sender.id != targetTenantUserId) {
             return Result.failure(SecurityException("Tenants cannot message other tenants privately"))
         }
+
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    api.sendMessage(bearer, CreateMessageRequest(ChatChannel.PRIVATE.name, targetTenantUserId, text))
+                    applySnapshotToRoom(api.getSyncState(bearer))
+                }
+            }
+        }
+
         val targetTenant = userDao.getById(targetTenantUserId)
         if (targetTenant == null || targetTenant.role != UserRole.TENANT) {
             return Result.failure(IllegalArgumentException("Invalid private chat recipient"))
@@ -645,6 +1257,18 @@ class BasarMalikRepository(
         if (actor?.role != UserRole.ADMIN || !actor.isActive) {
             return Result.failure(IllegalStateException("Only Admin can pin messages"))
         }
+
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    api.pinMessage(bearer, messageId, PinMessageRequest(pin))
+                    applySnapshotToRoom(api.getSyncState(bearer))
+                }
+            }
+        }
+
         chatDao.unpinAllGroupMessages()
         if (pin) {
             chatDao.setGroupMessagePinned(messageId, true)
@@ -653,6 +1277,13 @@ class BasarMalikRepository(
     }
 
     suspend fun markPrivateThreadRead(viewer: UserEntity, tenantUserId: Long) {
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            withContext(Dispatchers.IO) {
+                runCatching { api.markPrivateRead(bearer, tenantUserId) }
+            }
+        }
         if (viewer.role == UserRole.ADMIN) {
             chatDao.markPrivateThreadReadByAdmin(tenantUserId)
         } else if (viewer.id == tenantUserId) {
@@ -678,6 +1309,18 @@ class BasarMalikRepository(
         if (title.isBlank() || body.isBlank()) {
             return Result.failure(IllegalArgumentException("Title and details are required"))
         }
+
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    api.createNotice(bearer, CreateNoticeRequest(title.trim(), body.trim(), category.name, isPinned))
+                    applySnapshotToRoom(api.getSyncState(bearer))
+                }
+            }
+        }
+
         val notice = NoticeEntity(
             title = title.trim(),
             body = body.trim(),
@@ -699,6 +1342,18 @@ class BasarMalikRepository(
         if (actor?.role != UserRole.ADMIN || !actor.isActive) {
             return Result.failure(IllegalStateException("Only Admin can delete notices"))
         }
+
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    api.deleteNotice(bearer, noticeId)
+                    applySnapshotToRoom(api.getSyncState(bearer))
+                }
+            }
+        }
+
         noticeDao.deleteNotice(noticeId)
         return Result.success(Unit)
     }
@@ -723,7 +1378,9 @@ class BasarMalikRepository(
             var collected = 0L
             var overdue = 0
             invoices.forEach { inv ->
-                val paid = paymentsByInv[inv.id].orEmpty().sumOf { it.amount }
+                val paid = paymentsByInv[inv.id].orEmpty()
+                    .filter { it.status == PaymentStatus.VERIFIED }
+                    .sumOf { it.amount }
                 expected += inv.amountDue
                 collected += paid.coerceAtLeast(0L)
                 if (computeInvoiceStatus(inv.amountDue, paid, inv.dueDate, today) == InvoiceStatus.OVERDUE) {
@@ -731,6 +1388,7 @@ class BasarMalikRepository(
                 }
             }
             val due = (expected - collected).coerceAtLeast(0L)
+            val pendingPayments = payments.count { it.status == PaymentStatus.PENDING }
             val unreadPrivate = privateMsgs.count { !it.isReadByAdmin && it.senderRole == UserRole.TENANT }
 
             BuildingSummary(
@@ -741,9 +1399,12 @@ class BasarMalikRepository(
                 monthExpected = expected,
                 monthDue = due,
                 overdueCount = overdue,
+                pendingPaymentsCount = pendingPayments,
                 unreadPrivateCount = unreadPrivate,
                 latestNotice = notices.firstOrNull()
             )
         }
     }
+
+    private fun com.example.data.remote.UserDto.fullNameSafe(): String = full_name.ifBlank { "Admin" }
 }

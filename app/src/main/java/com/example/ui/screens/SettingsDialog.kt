@@ -6,11 +6,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -31,14 +35,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.local.BuildingProfileEntity
 import com.example.data.local.UserEntity
 import com.example.data.model.UserRole
 import com.example.i18n.AppLanguage
 import com.example.i18n.AppStrings
+import com.example.ui.theme.MonoFontFamily
 
 @Composable
 fun SettingsDialog(
     currentUser: UserEntity,
+    buildingProfile: BuildingProfileEntity?,
     language: AppLanguage,
     backendUrl: String,
     backendTestStatus: String?,
@@ -46,6 +53,8 @@ fun SettingsDialog(
     strings: AppStrings,
     onSelectLanguage: (AppLanguage) -> Unit,
     onSaveBackendUrl: (String) -> Unit,
+    onSyncNow: () -> Unit,
+    onOpenPaymentAccounts: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRunReminderCheck: () -> Unit,
     onSignOut: () -> Unit,
@@ -68,6 +77,29 @@ fun SettingsDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (!buildingProfile?.inviteCode.isNullOrBlank()) {
+                        Text(
+                            text = "${buildingProfile?.buildingName ?: strings.appName} • Code: ${buildingProfile?.inviteCode}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = MonoFontFamily,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (currentUser.role == UserRole.ADMIN) {
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenPaymentAccounts()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(strings.paymentNumbersTitle)
+                    }
                 }
 
                 HorizontalDivider()
@@ -142,11 +174,23 @@ fun SettingsDialog(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-                Button(
-                    onClick = { onSaveBackendUrl(urlInput) },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(if (urlInput.isBlank()) strings.save else "${strings.save} & Test")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { onSaveBackendUrl(urlInput) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (urlInput.isBlank()) strings.save else "${strings.save} & Test")
+                    }
+                    if (backendUrl.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = onSyncNow,
+                            modifier = Modifier.weight(0.8f)
+                        ) {
+                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(strings.syncNowBtn)
+                        }
+                    }
                 }
 
                 HorizontalDivider()

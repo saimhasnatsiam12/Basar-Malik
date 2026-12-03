@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.BasarMalikDatabase
+import com.example.data.local.BuildingProfileEntity
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.NoticeEntity
 import com.example.data.local.UserEntity
@@ -31,11 +32,16 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 
 sealed class AuthUiState {
     data object Loading : AuthUiState()
@@ -51,14 +57,22 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
     val notificationHelper = NotificationHelper(application)
     private val repository = BasarMalikRepository(db, prefs, notificationHelper)
 
+    private var activeWebSocket: WebSocket? = null
+
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents = _snackbarEvents.asSharedFlow()
 
     private val _authError = MutableStateFlow<String?>(null)
     val authError: StateFlow<String?> = _authError
 
+    private val _isAuthBusy = MutableStateFlow(false)
+    val isAuthBusy: StateFlow<Boolean> = _isAuthBusy
+
     private val _backendTestStatus = MutableStateFlow<String?>(null)
     val backendTestStatus: StateFlow<String?> = _backendTestStatus
+
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing
 
     val language: StateFlow<AppLanguage> = prefs.language.stateIn(
         viewModelScope,
@@ -76,6 +90,18 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
         ""
     )
 
+    val adminExists: StateFlow<Boolean> = repository.observeAdminExists().stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        false
+    )
+
+    val buildingProfile: StateFlow<BuildingProfileEntity?> = repository.observeBuildingProfile().stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        null
+    )
+
     private val currentUserFlow = prefs.loggedInUserId.flatMapLatest { userId ->
         repository.observeCurrentUser(userId)
     }
@@ -83,11 +109,11 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
     val authState: StateFlow<AuthUiState> = combine(
         repository.observeAdminExists(),
         currentUserFlow
-    ) { adminExists, user ->
+    ) { hasAdmin, user ->
         when {
-            !adminExists -> AuthUiState.NeedsAdminSetup
-            user == null || !user.isActive -> AuthUiState.LoggedOut
-            else -> AuthUiState.Authenticated(user)
+            user != null && user.isActive -> AuthUiState.Authenticated(user)
+            !hasAdmin -> AuthUiState.NeedsAdminSetup
+            else -> AuthUiState.LoggedOut
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AuthUiState.Loading)
 
@@ -169,7 +195,42 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
     init {
         viewModelScope.launch {
             repository.runScheduledChecks(forceReminderCheck = false)
+            repository.syncFromServer()
         }
+        observeRealtimeSyncSocket()
+    }
+
+    private fun observeRealtimeSyncSocket() {
+        viewModelScope.launch {
+            combine(prefs.backendUrl, prefs.accessToken, authState) { url, token, auth ->
+                Triple(url.trim(), token, auth is AuthUiState.Authenticated)
+            }.collect { (url, token, isAuthed) ->
+                activeWebSocket?.close(1000, "Refresh")
+                activeWebSocket = null
+                if (isAuthed && url.isNotBlank() && !token.isNullOrBlank()) {
+                    activeWebSocket = runCatching {
+                        BackendApiService.connectChatWebSocket(
+                            baseUrl = url,
+                            accessToken = token,
+                            listener = object : WebSocketListener() {
+                                override fun onOpen(webSocket: WebSocket, response: Response) {
+                                    viewModelScope.launch { repository.syncFromServer() }
+                                }
+
+                                override fun onMessage(webSocket: WebSocket, text: String) {
+                                    viewModelScope.launch { repository.syncFromServer() }
+                                }
+                            }
+                        )
+                    }.getOrNull()
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        activeWebSocket?.close(1000, "Cleared")
     }
 
     // --- Actions ---
@@ -189,30 +250,51 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch { prefs.setLanguage(lang) }
     }
 
-    fun setBackendUrl(url: String) {
-        val trimmed = url.trim()
+    fun setBackendUrl(url: String, onDone: ((Boolean) -> Unit)? = null) {
+        val normalized = BackendApiService.normalizeUrl(url)
         viewModelScope.launch {
-            prefs.setBackendUrl(trimmed)
-            if (trimmed.isBlank()) {
+            if (normalized.isBlank()) {
+                prefs.setBackendUrl("")
                 _backendTestStatus.value = "On-Device SQLite mode active"
                 _snackbarEvents.tryEmit("Switched to On-Device SQLite mode")
+                onDone?.invoke(true)
                 return@launch
             }
             _backendTestStatus.value = "Testing connection..."
-            val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val res = BackendApiService.create(trimmed).health()
+                    val res = BackendApiService.create(normalized).health()
                     "Connected: ${res.app} (${res.status})"
                 }
             }
             result.onSuccess { msg ->
+                prefs.setBackendUrl(normalized)
                 _backendTestStatus.value = msg
                 _snackbarEvents.tryEmit(msg)
+                if (!prefs.accessToken.first().isNullOrBlank()) {
+                    repository.syncFromServer()
+                }
+                onDone?.invoke(true)
             }.onFailure { err ->
-                val msg = "Saved URL, connection failed: ${err.localizedMessage ?: "Unreachable"}"
+                val msg = "Connection failed: ${BackendApiService.extractErrorDetail(err)}"
                 _backendTestStatus.value = msg
                 _snackbarEvents.tryEmit(msg)
+                onDone?.invoke(false)
             }
+        }
+    }
+
+    fun syncNow() {
+        viewModelScope.launch {
+            if (backendUrl.value.isBlank()) {
+                _snackbarEvents.tryEmit(strings.value.connectServerHint)
+                return@launch
+            }
+            _isSyncing.value = true
+            repository.syncFromServer()
+                .onSuccess { _snackbarEvents.tryEmit(strings.value.syncSuccess) }
+                .onFailure { _snackbarEvents.tryEmit(BackendApiService.extractErrorDetail(it)) }
+            _isSyncing.value = false
         }
     }
 
@@ -220,23 +302,59 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
         _authError.value = null
     }
 
-    fun setupAdmin(fullName: String, phone: String, password: String) {
+    fun setupAdmin(
+        fullName: String,
+        phone: String,
+        password: String,
+        buildingName: String = "Basar Malik"
+    ) {
         viewModelScope.launch {
             val s = strings.value
             if (fullName.isBlank()) {
                 _authError.value = s.fullName
                 return@launch
             }
-            when (val res = repository.createInitialAdmin(fullName, phone, password)) {
+            _isAuthBusy.value = true
+            when (val res = repository.createInitialAdmin(fullName, phone, password, buildingName)) {
                 is AuthResult.Success -> _authError.value = null
                 is AuthResult.Error -> _authError.value = mapAuthError(res.messageKey, s)
             }
+            _isAuthBusy.value = false
+        }
+    }
+
+    fun joinAsMember(
+        inviteCode: String,
+        fullName: String,
+        phone: String,
+        password: String,
+        flatNumber: String,
+        membersCount: Int
+    ) {
+        viewModelScope.launch {
+            val s = strings.value
+            _isAuthBusy.value = true
+            when (
+                val res = repository.joinBuildingAsMember(
+                    inviteCode = inviteCode,
+                    fullName = fullName,
+                    rawPhone = phone,
+                    password = password,
+                    flatNumber = flatNumber,
+                    membersCount = membersCount
+                )
+            ) {
+                is AuthResult.Success -> _authError.value = null
+                is AuthResult.Error -> _authError.value = mapAuthError(res.messageKey, s)
+            }
+            _isAuthBusy.value = false
         }
     }
 
     fun login(phone: String, password: String) {
         viewModelScope.launch {
             val s = strings.value
+            _isAuthBusy.value = true
             when (val res = repository.login(phone, password)) {
                 is AuthResult.Success -> {
                     _authError.value = null
@@ -245,6 +363,7 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 is AuthResult.Error -> _authError.value = mapAuthError(res.messageKey, s)
             }
+            _isAuthBusy.value = false
         }
     }
 
@@ -260,7 +379,43 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
         "SHORT_PASSWORD" -> s.emptyPasswordError
         "DEACTIVATED" -> s.deactivatedAccountError
         "INVALID_CREDENTIALS" -> s.invalidCredentialsError
+        "INVALID_INVITE_CODE" -> s.invalidInviteCodeError
+        "CONNECT_SERVER_FOR_MULTI_PHONE" -> s.connectServerForJoinError
+        "ADMIN_EXISTS_LOCAL" -> s.adminAlreadyExistsLocalError
+        "FIELDS_REQUIRED" -> s.fieldsRequiredError
         else -> key
+    }
+
+    fun updatePaymentAccounts(
+        buildingName: String,
+        bkashNumber: String,
+        bkashType: String,
+        nagadNumber: String,
+        nagadType: String,
+        rocketNumber: String,
+        rocketType: String,
+        bankDetails: String,
+        onSuccess: () -> Unit
+    ) {
+        val actor = (authState.value as? AuthUiState.Authenticated)?.user ?: return
+        viewModelScope.launch {
+            repository.updatePaymentAccounts(
+                actorId = actor.id,
+                buildingName = buildingName,
+                bkashNumber = bkashNumber,
+                bkashType = bkashType,
+                nagadNumber = nagadNumber,
+                nagadType = nagadType,
+                rocketNumber = rocketNumber,
+                rocketType = rocketType,
+                bankDetails = bankDetails
+            ).onSuccess {
+                _snackbarEvents.tryEmit(strings.value.paymentAccountsSaved)
+                onSuccess()
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(BackendApiService.extractErrorDetail(err))
+            }
+        }
     }
 
     fun shiftMonth(delta: Int) {
@@ -310,7 +465,8 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
                 _snackbarEvents.tryEmit("${it.user.fullName} (${it.tenancy.flatNumber}) added")
                 onSuccess()
             }.onFailure { err ->
-                _snackbarEvents.tryEmit(mapAuthError(err.message ?: "Error", strings.value))
+                val detail = BackendApiService.extractErrorDetail(err)
+                _snackbarEvents.tryEmit(mapAuthError(detail, strings.value))
             }
         }
     }
@@ -341,7 +497,8 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
                 _snackbarEvents.tryEmit("Updated flat $flatNumber")
                 onSuccess()
             }.onFailure { err ->
-                _snackbarEvents.tryEmit(mapAuthError(err.message ?: "Error", strings.value))
+                val detail = BackendApiService.extractErrorDetail(err)
+                _snackbarEvents.tryEmit(mapAuthError(detail, strings.value))
             }
         }
     }
@@ -355,7 +512,8 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
                     onSuccess()
                 }
                 .onFailure { err ->
-                    _snackbarEvents.tryEmit(mapAuthError(err.message ?: "Error", strings.value))
+                    val detail = BackendApiService.extractErrorDetail(err)
+                    _snackbarEvents.tryEmit(mapAuthError(detail, strings.value))
                 }
         }
     }
@@ -365,7 +523,7 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             repository.endTenancy(actor.id, tenancyId)
                 .onSuccess { _snackbarEvents.tryEmit("Tenancy ended; history preserved") }
-                .onFailure { _snackbarEvents.tryEmit(it.message ?: "Error") }
+                .onFailure { _snackbarEvents.tryEmit(BackendApiService.extractErrorDetail(it)) }
         }
     }
 
@@ -397,7 +555,7 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
                     _snackbarEvents.tryEmit("Added $label")
                     onSuccess()
                 }
-                .onFailure { _snackbarEvents.tryEmit(it.message ?: "Error") }
+                .onFailure { _snackbarEvents.tryEmit(BackendApiService.extractErrorDetail(it)) }
         }
     }
 
@@ -414,7 +572,7 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
                     _snackbarEvents.tryEmit("Updated amount due to ${DateUtils.formatBdt(newAmountDue)}")
                     onSuccess()
                 }
-                .onFailure { _snackbarEvents.tryEmit(it.message ?: "Error") }
+                .onFailure { _snackbarEvents.tryEmit(BackendApiService.extractErrorDetail(it)) }
         }
     }
 
@@ -423,16 +581,43 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
         amount: Long,
         method: PaymentMethod,
         transactionRef: String,
+        senderPhone: String = "",
         onSuccess: () -> Unit
     ) {
         val actor = (authState.value as? AuthUiState.Authenticated)?.user ?: return
         viewModelScope.launch {
-            repository.recordPayment(actor.id, invoiceId, amount, method, transactionRef)
+            repository.recordPayment(actor.id, invoiceId, amount, method, transactionRef, senderPhone)
                 .onSuccess {
-                    _snackbarEvents.tryEmit("Recorded payment of ${DateUtils.formatBdt(amount)}")
+                    val msg = if (actor.role == UserRole.ADMIN) {
+                        "Recorded payment of ${DateUtils.formatBdt(amount)}"
+                    } else {
+                        strings.value.paymentSubmittedForApproval
+                    }
+                    _snackbarEvents.tryEmit(msg)
                     onSuccess()
                 }
-                .onFailure { _snackbarEvents.tryEmit(it.message ?: "Error") }
+                .onFailure { _snackbarEvents.tryEmit(BackendApiService.extractErrorDetail(it)) }
+        }
+    }
+
+    fun approvePayment(paymentId: Long) {
+        val actor = (authState.value as? AuthUiState.Authenticated)?.user ?: return
+        viewModelScope.launch {
+            repository.approvePayment(actor.id, paymentId)
+                .onSuccess { _snackbarEvents.tryEmit(strings.value.paymentApprovedMsg) }
+                .onFailure { _snackbarEvents.tryEmit(BackendApiService.extractErrorDetail(it)) }
+        }
+    }
+
+    fun rejectPayment(paymentId: Long, reason: String, onSuccess: () -> Unit) {
+        val actor = (authState.value as? AuthUiState.Authenticated)?.user ?: return
+        viewModelScope.launch {
+            repository.rejectPayment(actor.id, paymentId, reason)
+                .onSuccess {
+                    _snackbarEvents.tryEmit(strings.value.paymentRejectedMsg)
+                    onSuccess()
+                }
+                .onFailure { _snackbarEvents.tryEmit(BackendApiService.extractErrorDetail(it)) }
         }
     }
 
@@ -444,7 +629,7 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
                     _snackbarEvents.tryEmit("Reversal entry recorded")
                     onSuccess()
                 }
-                .onFailure { _snackbarEvents.tryEmit(it.message ?: "Error") }
+                .onFailure { _snackbarEvents.tryEmit(BackendApiService.extractErrorDetail(it)) }
         }
     }
 
@@ -452,7 +637,7 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
         val actor = (authState.value as? AuthUiState.Authenticated)?.user ?: return
         viewModelScope.launch {
             repository.sendGroupMessage(actor.id, content)
-                .onFailure { _snackbarEvents.tryEmit(it.message ?: "Error") }
+                .onFailure { _snackbarEvents.tryEmit(BackendApiService.extractErrorDetail(it)) }
         }
     }
 
@@ -465,7 +650,7 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
         }
         viewModelScope.launch {
             repository.sendPrivateMessage(actor.id, targetTenantId, content)
-                .onFailure { _snackbarEvents.tryEmit(it.message ?: "Error") }
+                .onFailure { _snackbarEvents.tryEmit(BackendApiService.extractErrorDetail(it)) }
         }
     }
 
@@ -473,7 +658,7 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
         val actor = (authState.value as? AuthUiState.Authenticated)?.user ?: return
         viewModelScope.launch {
             repository.togglePinGroupMessage(actor.id, messageId, pin)
-                .onFailure { _snackbarEvents.tryEmit(it.message ?: "Error") }
+                .onFailure { _snackbarEvents.tryEmit(BackendApiService.extractErrorDetail(it)) }
         }
     }
 
@@ -491,7 +676,7 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
                     _snackbarEvents.tryEmit("Notice published")
                     onSuccess()
                 }
-                .onFailure { _snackbarEvents.tryEmit(it.message ?: "Error") }
+                .onFailure { _snackbarEvents.tryEmit(BackendApiService.extractErrorDetail(it)) }
         }
     }
 

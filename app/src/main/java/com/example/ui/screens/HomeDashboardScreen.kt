@@ -20,8 +20,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Apartment
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
@@ -48,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.local.BuildingProfileEntity
 import com.example.data.local.NoticeEntity
 import com.example.data.local.UserEntity
 import com.example.data.model.BuildingSummary
@@ -63,6 +66,7 @@ import com.example.ui.theme.MonoFontFamily
 @Composable
 fun HomeDashboardScreen(
     currentUser: UserEntity,
+    buildingProfile: BuildingProfileEntity?,
     selectedMonth: String,
     isBengali: Boolean,
     strings: AppStrings,
@@ -72,6 +76,7 @@ fun HomeDashboardScreen(
     onGenerateInvoices: () -> Unit,
     onSendReminder: () -> Unit,
     onOpenPostNotice: () -> Unit,
+    onNavigateToTenants: () -> Unit,
     onNavigateToRent: () -> Unit,
     onNavigateToNotices: () -> Unit,
     modifier: Modifier = Modifier
@@ -84,6 +89,7 @@ fun HomeDashboardScreen(
         item {
             HeroBuildingBanner(
                 currentUser = currentUser,
+                buildingProfile = buildingProfile,
                 selectedMonth = selectedMonth,
                 isBengali = isBengali,
                 strings = strings
@@ -91,6 +97,45 @@ fun HomeDashboardScreen(
         }
 
         if (currentUser.role == UserRole.ADMIN) {
+            if ((summary?.pendingPaymentsCount ?: 0) > 0) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFFFEF3C7),
+                        border = BorderStroke(1.dp, Color(0xFFD97706)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(onClick = onNavigateToRent)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.AccountBalanceWallet,
+                                contentDescription = null,
+                                tint = Color(0xFFB45309)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${summary?.pendingPaymentsCount} ${strings.pendingVerificationBadge}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF92400E)
+                                )
+                                Text(
+                                    text = strings.tapToVerifyPaymentsHint,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF92400E)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 Text(
                     text = strings.buildingOverview,
@@ -181,19 +226,34 @@ fun HomeDashboardScreen(
                 }
             }
             item {
-                FilledTonalButton(
-                    onClick = onOpenPostNotice,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("quick_post_notice")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(strings.postNotice)
+                    FilledTonalButton(
+                        onClick = onNavigateToTenants,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp)
+                    ) {
+                        Icon(Icons.Default.GroupAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.connectMembersTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenPostNotice,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("quick_post_notice"),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp)
+                    ) {
+                        Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.postNotice, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         } else {
-            // TENANT Home View: Own Rent Summary + Prominent Building Notices
+            // TENANT Home View: Own Rent Summary + Quick Payment Numbers link
             item {
                 Text(
                     text = strings.myRentSummary,
@@ -271,7 +331,7 @@ fun HomeDashboardScreen(
             }
         }
 
-        // Latest Notices Section (Visible on both Admin and Tenant Home)
+        // Latest Notices Section
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -314,6 +374,7 @@ fun HomeDashboardScreen(
 @Composable
 private fun HeroBuildingBanner(
     currentUser: UserEntity,
+    buildingProfile: BuildingProfileEntity?,
     selectedMonth: String,
     isBengali: Boolean,
     strings: AppStrings
@@ -321,7 +382,7 @@ private fun HeroBuildingBanner(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(148.dp)
+            .height(152.dp)
             .clip(RoundedCornerShape(22.dp))
     ) {
         Image(
@@ -345,17 +406,38 @@ private fun HeroBuildingBanner(
                 .padding(18.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = Color.White.copy(alpha = 0.2f)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (currentUser.role == UserRole.ADMIN) strings.roleAdmin else strings.roleTenant,
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.White.copy(alpha = 0.2f)
+                ) {
+                    Text(
+                        text = if (currentUser.role == UserRole.ADMIN) strings.roleAdmin else strings.roleTenant,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+                if (!buildingProfile?.inviteCode.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.secondary
+                    ) {
+                        Text(
+                            text = buildingProfile?.inviteCode.orEmpty(),
+                            color = Color.White,
+                            fontFamily = MonoFontFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
             }
             Column {
                 Text(
@@ -364,8 +446,9 @@ private fun HeroBuildingBanner(
                     fontWeight = FontWeight.Bold,
                     color = Color.White
                 )
+                val bName = buildingProfile?.buildingName?.takeIf { it.isNotBlank() } ?: strings.appName
                 Text(
-                    text = DateUtils.formatMonthDisplay(selectedMonth, isBengali),
+                    text = "$bName • ${DateUtils.formatMonthDisplay(selectedMonth, isBengali)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.88f)
                 )
