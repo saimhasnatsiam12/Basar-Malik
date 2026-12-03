@@ -28,6 +28,9 @@ class ExampleRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
         assertEquals("Basar Malik", appName)
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+        org.junit.Assert.assertNotNull("Launch intent must not be null!", launchIntent)
+        assertEquals(MainActivity::class.java.name, launchIntent?.component?.className)
     }
 
     @Test
