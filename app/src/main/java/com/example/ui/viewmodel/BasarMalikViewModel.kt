@@ -24,19 +24,23 @@ import com.example.i18n.AppLanguage
 import com.example.i18n.AppStrings
 import com.example.i18n.Translations
 import com.example.notifications.NotificationHelper
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Response
@@ -198,6 +202,12 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
 
     init {
         viewModelScope.launch {
+            val initialUrl = prefs.backendUrl.first().trim()
+            if (initialUrl.isNotBlank()) {
+                withContext(Dispatchers.IO) {
+                    runCatching { BackendApiService.create(initialUrl).health() }
+                }
+            }
             repository.runScheduledChecks(forceReminderCheck = false)
             repository.syncFromServer()
         }
@@ -208,25 +218,40 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             combine(prefs.backendUrl, prefs.accessToken, authState) { url, token, auth ->
                 Triple(url.trim(), token, auth is AuthUiState.Authenticated)
-            }.collect { (url, token, isAuthed) ->
+            }.collectLatest { (url, token, isAuthed) ->
                 activeWebSocket?.close(1000, "Refresh")
                 activeWebSocket = null
                 if (isAuthed && url.isNotBlank() && !token.isNullOrBlank()) {
-                    activeWebSocket = runCatching {
-                        BackendApiService.connectChatWebSocket(
-                            baseUrl = url,
-                            accessToken = token,
-                            listener = object : WebSocketListener() {
-                                override fun onOpen(webSocket: WebSocket, response: Response) {
-                                    viewModelScope.launch { repository.syncFromServer() }
-                                }
+                    while (isActive) {
+                        val disconnected = CompletableDeferred<Unit>()
+                        activeWebSocket = runCatching {
+                            BackendApiService.connectChatWebSocket(
+                                baseUrl = url,
+                                accessToken = token,
+                                listener = object : WebSocketListener() {
+                                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                                        viewModelScope.launch { repository.syncFromServer() }
+                                    }
 
-                                override fun onMessage(webSocket: WebSocket, text: String) {
-                                    viewModelScope.launch { repository.syncFromServer() }
+                                    override fun onMessage(webSocket: WebSocket, text: String) {
+                                        viewModelScope.launch { repository.syncFromServer() }
+                                    }
+
+                                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                                        disconnected.complete(Unit)
+                                    }
+
+                                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                                        disconnected.complete(Unit)
+                                    }
                                 }
-                            }
-                        )
-                    }.getOrNull()
+                            )
+                        }.getOrNull()
+                        if (activeWebSocket == null) break
+                        disconnected.await()
+                        activeWebSocket = null
+                        delay(8000L)
+                    }
                 }
             }
         }
@@ -257,14 +282,14 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
     fun setBackendUrl(url: String, onDone: ((Boolean) -> Unit)? = null) {
         val normalized = BackendApiService.normalizeUrl(url)
         viewModelScope.launch {
+            prefs.setBackendUrl(normalized)
             if (normalized.isBlank()) {
-                prefs.setBackendUrl("")
                 _backendTestStatus.value = "On-Device SQLite mode active"
                 _snackbarEvents.tryEmit("Switched to On-Device SQLite mode")
                 onDone?.invoke(true)
                 return@launch
             }
-            _backendTestStatus.value = "Testing connection..."
+            _backendTestStatus.value = "Saved! Connecting to server..."
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val res = BackendApiService.create(normalized).health()
@@ -272,7 +297,6 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
             result.onSuccess { msg ->
-                prefs.setBackendUrl(normalized)
                 _backendTestStatus.value = msg
                 _snackbarEvents.tryEmit(msg)
                 if (!prefs.accessToken.first().isNullOrBlank()) {
@@ -280,7 +304,7 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 onDone?.invoke(true)
             }.onFailure { err ->
-                val msg = "Connection failed: ${BackendApiService.extractErrorDetail(err)}"
+                val msg = "URL saved (server waking up or unreachable): ${BackendApiService.extractErrorDetail(err)}"
                 _backendTestStatus.value = msg
                 _snackbarEvents.tryEmit(msg)
                 onDone?.invoke(false)
@@ -392,11 +416,11 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun login(phone: String, password: String) {
+    fun login(phone: String, password: String, serverUrlOverride: String? = null) {
         viewModelScope.launch {
             val s = strings.value
             _isAuthBusy.value = true
-            when (val res = repository.login(phone, password)) {
+            when (val res = repository.login(phone, password, serverUrlOverride)) {
                 is AuthResult.Success -> {
                     _authError.value = null
                     _selectedPrivateTenantId.value = null

@@ -5,6 +5,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.BuildConfig
+import com.example.data.remote.BackendApiService
 import com.example.i18n.AppLanguage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -33,8 +35,10 @@ class SessionPreferences(private val context: Context) {
         }
     }
 
+    private val defaultBackendUrl: String = BackendApiService.normalizeUrl(BuildConfig.DEFAULT_BACKEND_URL)
+
     val backendUrl: Flow<String> = context.dataStore.data.map { prefs ->
-        prefs[KEY_BACKEND_URL] ?: ""
+        prefs[KEY_BACKEND_URL]?.trim() ?: defaultBackendUrl
     }
 
     val accessToken: Flow<String?> = context.dataStore.data.map { prefs ->

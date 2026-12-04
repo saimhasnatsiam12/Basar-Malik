@@ -232,7 +232,11 @@ data class AppStrings(
     val delete: String,
     val edit: String,
     val send: String,
-    val noHistoryYet: String
+    val noHistoryYet: String,
+    // Developer About
+    val developerMenuDesc: String,
+    val developerHeadline: String,
+    val developerBio: String
 )
 
 object Translations {
@@ -436,7 +440,7 @@ object Translations {
         settingsTitle = "Settings & Sync",
         serverConnectionTitle = "Cloud Server Connection",
         serverUrlLabel = "Backend API URL",
-        serverUrlHint = "https://your-app.onrender.com",
+        serverUrlHint = "https://basar-malik.onrender.com",
         onDeviceModeHint = "Connect your Render URL to sync Admin and Member phones live.",
         syncNowBtn = "Sync",
         connectServerHint = "Connect Server URL in Settings to sync across devices",
@@ -452,7 +456,10 @@ object Translations {
         delete = "Delete",
         edit = "Edit",
         send = "Send",
-        noHistoryYet = "No payments recorded yet."
+        noHistoryYet = "No payments recorded yet.",
+        developerMenuDesc = "Developer Info",
+        developerHeadline = "Made by Saim Hasnat Siam",
+        developerBio = "I’m Siam, a Computer Science and Technology student with a strong passion for programming and technology. I enjoy coding, building web and app projects, and exploring new tools and ideas. Always eager to learn, improve my skills, and create something meaningful along the way."
     )
 
     val bengali = AppStrings(
@@ -655,7 +662,7 @@ object Translations {
         settingsTitle = "সেটিংস ও সিঙ্ক",
         serverConnectionTitle = "ক্লাউড সার্ভার সংযোগ",
         serverUrlLabel = "সার্ভার API URL",
-        serverUrlHint = "https://your-app.onrender.com",
+        serverUrlHint = "https://basar-malik.onrender.com",
         onDeviceModeHint = "অ্যাডমিন ও সদস্যদের ফোন লাইভ সিঙ্ক করতে আপনার Render সার্ভার URL দিন।",
         syncNowBtn = "সিঙ্ক",
         connectServerHint = "অন্য ফোনের সাথে সিঙ্ক করতে সেটিংসে সার্ভার URL যুক্ত করুন",
@@ -671,7 +678,10 @@ object Translations {
         delete = "মুছুন",
         edit = "সম্পাদনা",
         send = "পাঠান",
-        noHistoryYet = "এখনও কোনো পেমেন্ট জমা হয়নি।"
+        noHistoryYet = "এখনও কোনো পেমেন্ট জমা হয়নি।",
+        developerMenuDesc = "ডেভেলপার পরিচিতি",
+        developerHeadline = "Made by Saim Hasnat Siam",
+        developerBio = "I’m Siam, a Computer Science and Technology student with a strong passion for programming and technology. I enjoy coding, building web and app projects, and exploring new tools and ideas. Always eager to learn, improve my skills, and create something meaningful along the way."
     )
 
     fun forLanguage(language: AppLanguage): AppStrings =

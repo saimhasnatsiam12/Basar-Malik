@@ -385,7 +385,17 @@ class BasarMalikRepository(
         return AuthResult.Success(member.copy(id = userId))
     }
 
-    suspend fun login(rawPhone: String, password: String): AuthResult {
+    suspend fun login(
+        rawPhone: String,
+        password: String,
+        serverUrlOverride: String? = null
+    ): AuthResult {
+        val overrideUrl = serverUrlOverride
+            ?.let { BackendApiService.normalizeUrl(it) }
+            ?.takeIf { it.isNotBlank() }
+        if (overrideUrl != null) {
+            prefs.setBackendUrl(overrideUrl)
+        }
         val phone = PhoneUtils.normalizeBdPhone(rawPhone)
         if (!PhoneUtils.isValidBdPhone(phone)) {
             return AuthResult.Error("INVALID_PHONE")

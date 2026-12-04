@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -16,8 +17,21 @@ android {
     applicationId = "com.aistudio.basarmalik.v2dhk"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = (System.getenv("APP_VERSION_CODE")?.toIntOrNull()?.plus(1) ?: 2)
+    versionName = "1.1"
+
+    val envProps = Properties().apply {
+      val envFile = rootProject.file(".env")
+      if (envFile.exists()) {
+        envFile.inputStream().use { load(it) }
+      }
+    }
+    val rawBackendUrl = (envProps.getProperty("BACKEND_URL") ?: System.getenv("BACKEND_URL") ?: "")
+      .trim()
+      .removeSurrounding("\"")
+      .removeSurrounding("'")
+      .ifBlank { "https://basar-malik.onrender.com" }
+    buildConfigField("String", "DEFAULT_BACKEND_URL", "\"${rawBackendUrl.replace("\"", "\\\"")}\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -76,6 +90,7 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("BACKEND_URL")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

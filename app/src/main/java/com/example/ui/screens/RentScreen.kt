@@ -22,6 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -31,8 +33,6 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Payments
-import androidx.compose.material.icons.filled.ReceiptLong
-import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -171,7 +171,7 @@ fun RentScreen(
                             onClick = onGenerateMonthInvoices,
                             modifier = Modifier.testTag("sync_month_invoices_btn")
                         ) {
-                            Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(strings.generateMonthInvoices)
                         }
@@ -182,7 +182,7 @@ fun RentScreen(
             if (invoices.isEmpty()) {
                 item {
                     EmptyStateCard(
-                        icon = Icons.Default.ReceiptLong,
+                        icon = Icons.AutoMirrored.Filled.ReceiptLong,
                         title = strings.noInvoicesTitle,
                         subtitle = strings.noInvoicesHint,
                         action = {
@@ -675,7 +675,7 @@ private fun InvoiceCard(
                                         if (isAdmin && !isPending && !isRejected && !isReversal && !alreadyReversed) {
                                             TextButton(onClick = { onReversePayment(payment) }) {
                                                 Icon(
-                                                    Icons.Default.Undo,
+                                                    Icons.AutoMirrored.Filled.Undo,
                                                     contentDescription = strings.reversePayment,
                                                     modifier = Modifier.size(16.dp)
                                                 )

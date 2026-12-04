@@ -1,7 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,9 +21,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Groups
@@ -272,7 +272,9 @@ fun TenantsScreen(
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_TEXT, buildInviteMessage(null))
                                 }
-                                context.startActivity(Intent.createChooser(shareIntent, strings.shareInviteBtn))
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(shareIntent, strings.shareInviteBtn))
+                                }
                             },
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
@@ -356,11 +358,15 @@ fun TenantsScreen(
                             strings = strings,
                             onWhatsApp = {
                                 val url = PhoneUtils.toWhatsAppUrl(item.user.phone)
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+                                }
                             },
                             onCall = {
                                 val tel = PhoneUtils.toTelUri(item.user.phone)
-                                context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse(tel)))
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_DIAL, tel.toUri()))
+                                }
                             },
                             onEdit = { editingTenant = item },
                             onResetPassword = { resettingPasswordFor = item },
@@ -436,7 +442,9 @@ fun TenantsScreen(
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, fullMsg)
                     }
-                    context.startActivity(Intent.createChooser(shareIntent, strings.shareInviteBtn))
+                    runCatching {
+                        context.startActivity(Intent.createChooser(shareIntent, strings.shareInviteBtn))
+                    }
                     createdCredentials = null
                 }) {
                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -472,7 +480,9 @@ fun TenantsScreen(
                     type = "text/plain"
                     putExtra(Intent.EXTRA_TEXT, buildInviteMessage(null))
                 }
-                context.startActivity(Intent.createChooser(shareIntent, strings.shareInviteBtn))
+                runCatching {
+                    context.startActivity(Intent.createChooser(shareIntent, strings.shareInviteBtn))
+                }
             },
             onOpenServerSync = {
                 if (backendUrl.isBlank()) {
@@ -710,7 +720,7 @@ private fun TenantCard(
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                 ) {
                     Icon(
-                        Icons.Default.Chat,
+                        Icons.AutoMirrored.Filled.Chat,
                         contentDescription = strings.whatsapp,
                         tint = Color(0xFF15803D),
                         modifier = Modifier.size(16.dp)

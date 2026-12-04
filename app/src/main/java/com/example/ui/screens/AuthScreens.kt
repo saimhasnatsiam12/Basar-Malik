@@ -30,8 +30,9 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.HomeWork
+import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Login
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.QrCode2
@@ -78,6 +79,7 @@ import com.example.i18n.AppLanguage
 import com.example.i18n.AppStrings
 import com.example.qr.QrConnectMode
 import com.example.qr.QrInviteHelper
+import com.example.ui.components.DeveloperAboutDialog
 import com.example.ui.components.LanguageTogglePill
 import com.example.ui.components.QrScannerDialog
 
@@ -108,7 +110,7 @@ fun AuthHeroScreen(
         flatNumber: String,
         membersCount: Int
     ) -> Unit,
-    onLogin: (phone: String, password: String) -> Unit,
+    onLogin: (phone: String, password: String, serverUrlOverride: String?) -> Unit,
     onClearError: () -> Unit
 ) {
     var mode by remember(isSetupMode) {
@@ -124,6 +126,7 @@ fun AuthHeroScreen(
     var showPassword by remember { mutableStateOf(false) }
     var showServerDialog by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
+    var showDeveloperInfo by remember { mutableStateOf(false) }
     var qrBannerMessage by remember { mutableStateOf<String?>(null) }
 
     val isServerConfigured = backendUrl.isNotBlank()
@@ -160,9 +163,20 @@ fun AuthHeroScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.End
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                IconButton(
+                    onClick = { showDeveloperInfo = true },
+                    modifier = Modifier.testTag("left_developer_menu_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = strings.developerMenuDesc,
+                        tint = Color.White
+                    )
+                }
                 LanguageTogglePill(
                     language = language,
                     onToggle = onToggleLanguage
@@ -352,7 +366,7 @@ fun AuthHeroScreen(
                         imageVector = when (mode) {
                             AuthModeTab.CREATE_ADMIN -> Icons.Default.AdminPanelSettings
                             AuthModeTab.JOIN_MEMBER -> Icons.Default.GroupAdd
-                            AuthModeTab.SIGN_IN -> Icons.Default.Login
+                            AuthModeTab.SIGN_IN -> Icons.AutoMirrored.Filled.Login
                         },
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
@@ -562,7 +576,7 @@ fun AuthHeroScreen(
                                 flatNumber,
                                 membersCount.toIntOrNull() ?: 1
                             )
-                            AuthModeTab.SIGN_IN -> onLogin(phone, password)
+                            AuthModeTab.SIGN_IN -> onLogin(phone, password, null)
                         }
                     },
                     modifier = Modifier
@@ -633,9 +647,6 @@ fun AuthHeroScreen(
                     qrBannerMessage = null
                     onClearError()
                 } else {
-                    if (parsed.serverUrl.isNotBlank()) {
-                        onApplyQrServerUrl(parsed.serverUrl)
-                    }
                     if (parsed.inviteCode.isNotBlank()) {
                         inviteCode = parsed.inviteCode
                     }
@@ -649,15 +660,27 @@ fun AuthHeroScreen(
                         mode = AuthModeTab.SIGN_IN
                         qrBannerMessage = strings.qrScannedSuccessMsg
                         if (parsed.password.isNotBlank() && parsed.serverUrl.isNotBlank()) {
-                            onLogin(parsed.phone, parsed.password)
+                            onLogin(parsed.phone, parsed.password, parsed.serverUrl)
+                        } else if (parsed.serverUrl.isNotBlank()) {
+                            onApplyQrServerUrl(parsed.serverUrl)
                         }
                     } else {
+                        if (parsed.serverUrl.isNotBlank()) {
+                            onApplyQrServerUrl(parsed.serverUrl)
+                        }
                         mode = AuthModeTab.JOIN_MEMBER
                         qrBannerMessage = strings.qrScannedSuccessMsg
                     }
                 }
             },
             onDismiss = { showQrScanner = false }
+        )
+    }
+
+    if (showDeveloperInfo) {
+        DeveloperAboutDialog(
+            strings = strings,
+            onDismiss = { showDeveloperInfo = false }
         )
     }
 }
@@ -713,7 +736,11 @@ private fun ServerConnectDialog(
                     Text(
                         text = testStatus,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (testStatus.startsWith("Connected")) Color(0xFF15803D) else MaterialTheme.colorScheme.error,
+                        color = when {
+                            testStatus.startsWith("Connected") -> Color(0xFF15803D)
+                            testStatus.startsWith("Saved") || testStatus.startsWith("URL saved") -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.error
+                        },
                         fontWeight = FontWeight.SemiBold
                     )
                 }

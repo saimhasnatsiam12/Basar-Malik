@@ -9,11 +9,16 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.prefs.SessionPreferences
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.rules.TestRule
 import org.junit.runner.RunWith
+import org.junit.runners.model.Statement
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
@@ -21,8 +26,21 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class ExampleRobolectricTest {
 
+    private val composeRule = createAndroidComposeRule<MainActivity>()
+
+    private val offlinePrefsRule = TestRule { base, _ ->
+        object : Statement() {
+            override fun evaluate() {
+                runBlocking {
+                    SessionPreferences(ApplicationProvider.getApplicationContext()).setBackendUrl("")
+                }
+                base.evaluate()
+            }
+        }
+    }
+
     @get:Rule
-    val composeRule = createAndroidComposeRule<MainActivity>()
+    val ruleChain: RuleChain = RuleChain.outerRule(offlinePrefsRule).around(composeRule)
 
     @Test
     fun `read string from context`() {
@@ -87,5 +105,32 @@ class ExampleRobolectricTest {
                 true
             }.getOrDefault(false)
         }
+    }
+
+    @Test
+    fun `left 3 dot menu opens developer info dialog with photo headline and bio`() {
+        composeRule.waitUntil(timeoutMillis = 5000) {
+            runCatching {
+                composeRule.onNodeWithTag("left_developer_menu_button").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+
+        composeRule.onNodeWithTag("left_developer_menu_button").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 3000) {
+            runCatching {
+                composeRule.onNodeWithTag("developer_about_dialog").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+
+        composeRule.onNodeWithTag("developer_portrait_image").assertIsDisplayed()
+        composeRule.onNodeWithTag("developer_headline_text").assertIsDisplayed()
+        composeRule.onNodeWithText("Made by Saim Hasnat Siam").assertIsDisplayed()
+        composeRule.onNodeWithTag("developer_bio_text").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("close_developer_info_btn").performScrollTo().performClick()
+        composeRule.onNodeWithTag("developer_about_dialog").assertDoesNotExist()
     }
 }

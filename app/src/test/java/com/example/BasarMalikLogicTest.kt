@@ -36,4 +36,9 @@ class BasarMalikLogicTest {
         assertTrue(DateUtils.isPastDue("2026-12-05", "2026-12-06"))
         assertFalse(DateUtils.isPastDue("2026-12-05", "2026-12-05"))
     }
+
+    @Test
+    fun defaultBackendUrl_isPreconfigured() {
+        assertEquals("https://basar-malik.onrender.com", BuildConfig.DEFAULT_BACKEND_URL)
+    }
 }

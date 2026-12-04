@@ -21,18 +21,19 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
@@ -67,6 +68,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.UserRole
 import com.example.i18n.AppLanguage
+import com.example.ui.components.DeveloperAboutDialog
 import com.example.ui.components.LanguageTogglePill
 import com.example.ui.screens.AuthHeroScreen
 import com.example.ui.screens.ChatScreen
@@ -172,7 +174,7 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
                     vm.setupAdmin(name, phone, pass, bName)
                 },
                 onJoinMember = vm::joinAsMember,
-                onLogin = vm::login,
+                onLogin = { p, pass, serverOverride -> vm.login(p, pass, serverOverride) },
                 onClearError = vm::clearAuthError
             )
         }
@@ -183,6 +185,7 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
             val isBengali = language == AppLanguage.BENGALI
             var currentTab by remember(currentUser.id) { mutableStateOf(AppTab.HOME) }
             var showSettings by remember { mutableStateOf(false) }
+            var showDeveloperInfo by remember { mutableStateOf(false) }
             var showPaymentAccountsSetup by remember { mutableStateOf(false) }
             var openPostNoticeDialog by remember { mutableStateOf(false) }
 
@@ -203,7 +206,7 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
                 if (isAdmin) {
                     add(NavTabItem(AppTab.TENANTS, strings.tabTenants, Icons.Filled.Groups, Icons.Outlined.Groups))
                 }
-                add(NavTabItem(AppTab.RENT, strings.tabRent, Icons.Filled.ReceiptLong, Icons.Outlined.ReceiptLong, pendingPayments))
+                add(NavTabItem(AppTab.RENT, strings.tabRent, Icons.AutoMirrored.Filled.ReceiptLong, Icons.AutoMirrored.Outlined.ReceiptLong, pendingPayments))
                 add(NavTabItem(AppTab.CHAT, strings.tabChat, Icons.Filled.Forum, Icons.Outlined.Forum, unreadChat))
                 add(NavTabItem(AppTab.NOTICES, strings.tabNotices, Icons.Filled.Campaign, Icons.Outlined.Campaign))
             }
@@ -216,6 +219,17 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     topBar = {
                         TopAppBar(
+                            navigationIcon = {
+                                IconButton(
+                                    onClick = { showDeveloperInfo = true },
+                                    modifier = Modifier.testTag("left_developer_menu_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MoreVert,
+                                        contentDescription = strings.developerMenuDesc
+                                    )
+                                }
+                            },
                             title = {
                                 Text(
                                     text = strings.appName,
@@ -454,6 +468,13 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
                             showPaymentAccountsSetup = false
                         }
                     }
+                )
+            }
+
+            if (showDeveloperInfo) {
+                DeveloperAboutDialog(
+                    strings = strings,
+                    onDismiss = { showDeveloperInfo = false }
                 )
             }
         }
