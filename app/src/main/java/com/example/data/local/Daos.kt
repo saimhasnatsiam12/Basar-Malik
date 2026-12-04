@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
+import com.example.data.model.PaymentMethod
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -154,6 +155,39 @@ interface RentDao {
 
     @Query("SELECT COUNT(*) FROM rent_payments WHERE reversedPaymentId = :paymentId")
     suspend fun countReversalsFor(paymentId: Long): Int
+
+    @Query(
+        """
+        SELECT * FROM rent_payments
+        WHERE UPPER(TRIM(transactionRef)) = UPPER(TRIM(:trx))
+        AND amount > 0
+        AND status != 'REJECTED'
+        LIMIT 1
+        """
+    )
+    suspend fun findActivePaymentByTrx(trx: String): RentPaymentEntity?
+
+    @Query(
+        """
+        SELECT * FROM rent_payments
+        WHERE invoiceId = :invoiceId
+        AND recordedByUserId = :recordedByUserId
+        AND amount = :amount
+        AND method = :method
+        AND UPPER(TRIM(transactionRef)) = UPPER(TRIM(:transactionRef))
+        AND status != 'REJECTED'
+        AND createdAt >= :cutoffMillis
+        LIMIT 1
+        """
+    )
+    suspend fun findRecentMatchingPayment(
+        invoiceId: Long,
+        recordedByUserId: Long,
+        amount: Long,
+        method: PaymentMethod,
+        transactionRef: String,
+        cutoffMillis: Long
+    ): RentPaymentEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPayment(payment: RentPaymentEntity): Long

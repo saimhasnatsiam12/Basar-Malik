@@ -3,7 +3,7 @@ import json
 import os
 import random
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Dict, List, Optional, Set
 
@@ -13,7 +13,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 from pydantic import BaseModel
-from sqlalchemy import Boolean, DateTime, Enum as SAEnum, ForeignKey, Integer, String, create_engine, text
+from sqlalchemy import Boolean, DateTime, Enum as SAEnum, ForeignKey, Integer, String, create_engine, func, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 raw_db_url = os.getenv("DATABASE_URL", "postgresql+psycopg://postgres:postgres@db:5432/basar_malik")
@@ -141,6 +141,7 @@ class RentPayment(Base):
     sender_phone: Mapped[str] = mapped_column(String(30), default="")
     transaction_ref: Mapped[str] = mapped_column(String(120), default="")
     recorded_by_user_id: Mapped[int] = mapped_column(Integer)
+    client_request_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True, index=True)
     reversed_payment_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     reversal_reason: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -251,6 +252,16 @@ class CreatePaymentIn(BaseModel):
     method: PaymentMethod
     transaction_ref: str = ""
     sender_phone: str = ""
+    client_request_id: Optional[str] = None
+
+
+class SelfPayIn(BaseModel):
+    month: str = ""
+    amount: int
+    method: PaymentMethod
+    transaction_ref: str = ""
+    sender_phone: str = ""
+    client_request_id: Optional[str] = None
 
 
 class ReasonIn(BaseModel):
@@ -451,6 +462,8 @@ def on_startup():
         "ALTER TABLE notices ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN DEFAULT FALSE",
         "ALTER TABLE rent_payments ADD COLUMN IF NOT EXISTS status payment_status DEFAULT 'VERIFIED'",
         "ALTER TABLE rent_payments ADD COLUMN IF NOT EXISTS sender_phone VARCHAR(30) DEFAULT ''",
+        "ALTER TABLE rent_payments ADD COLUMN IF NOT EXISTS client_request_id VARCHAR(80)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_rent_payments_client_req ON rent_payments (invoice_id, client_request_id) WHERE client_request_id IS NOT NULL",
     ]
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
         for stmt in statements:
@@ -986,6 +999,100 @@ def update_invoice(
     return {"status": "ok"}
 
 
+GENERIC_TRX_PLACEHOLDERS = {"CASH", "BKASH", "NAGAD", "ROCKET", "BANK"}
+
+
+def _process_payment_submission(
+    db: Session,
+    inv: RentInvoice,
+    user: User,
+    amount: int,
+    method: PaymentMethod,
+    transaction_ref: str,
+    sender_phone: str,
+    client_request_id: Optional[str],
+) -> dict:
+    # Row-level lock on invoice serializes concurrent payment requests on Postgres
+    locked_inv = db.query(RentInvoice).filter(RentInvoice.id == inv.id).with_for_update().first()
+    if not locked_inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Amount must be positive")
+
+    is_admin = user.role == UserRole.ADMIN
+    if not is_admin:
+        tenancy = db.get(Tenancy, locked_inv.tenancy_id)
+        if not tenancy or tenancy.user_id != user.id:
+            raise HTTPException(status_code=403, detail="Forbidden")
+
+    req_id = client_request_id.strip() if client_request_id else None
+    if req_id:
+        existing_by_req = (
+            db.query(RentPayment)
+            .filter(
+                RentPayment.invoice_id == locked_inv.id,
+                RentPayment.client_request_id == req_id,
+            )
+            .first()
+        )
+        if existing_by_req:
+            return {"status": "ok", "payment_status": existing_by_req.status.value, "deduplicated": True}
+
+    clean_trx = transaction_ref.strip().upper()
+    if not is_admin and method != PaymentMethod.CASH:
+        if len(clean_trx) < 4 or clean_trx in GENERIC_TRX_PLACEHOLDERS:
+            raise HTTPException(status_code=400, detail="TRX_REQUIRED")
+
+    if clean_trx and clean_trx not in GENERIC_TRX_PLACEHOLDERS:
+        duplicate_trx = (
+            db.query(RentPayment)
+            .join(RentInvoice, RentPayment.invoice_id == RentInvoice.id)
+            .filter(
+                RentInvoice.building_id == locked_inv.building_id,
+                RentPayment.amount > 0,
+                RentPayment.status != PaymentStatus.REJECTED,
+                func.upper(func.trim(RentPayment.transaction_ref)) == clean_trx,
+            )
+            .first()
+        )
+        if duplicate_trx:
+            raise HTTPException(status_code=409, detail="TRX_ALREADY_USED")
+
+    # Deduplicate rapid repeat identical submissions within 30s (e.g. double-taps / retries)
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=30)
+    final_trx = clean_trx if clean_trx else method.value
+    rapid_dup = (
+        db.query(RentPayment)
+        .filter(
+            RentPayment.invoice_id == locked_inv.id,
+            RentPayment.recorded_by_user_id == user.id,
+            RentPayment.amount == amount,
+            RentPayment.method == method,
+            RentPayment.status != PaymentStatus.REJECTED,
+            func.upper(func.trim(RentPayment.transaction_ref)) == final_trx,
+            RentPayment.created_at >= cutoff,
+        )
+        .first()
+    )
+    if rapid_dup:
+        return {"status": "ok", "payment_status": rapid_dup.status.value, "deduplicated": True}
+
+    p = RentPayment(
+        invoice_id=locked_inv.id,
+        amount=amount,
+        method=method,
+        status=PaymentStatus.VERIFIED if is_admin else PaymentStatus.PENDING,
+        sender_phone=sender_phone.strip(),
+        transaction_ref=final_trx,
+        recorded_by_user_id=user.id,
+        client_request_id=req_id,
+    )
+    db.add(p)
+    db.commit()
+    trigger_ws_broadcast(user.building_id, "payment_updated")
+    return {"status": "ok", "payment_status": p.status.value}
+
+
 @app.post("/rent/invoices/{invoice_id}/payments")
 def record_or_submit_payment(
     invoice_id: int,
@@ -996,28 +1103,54 @@ def record_or_submit_payment(
     inv = db.get(RentInvoice, invoice_id)
     if not inv or inv.building_id != user.building_id:
         raise HTTPException(status_code=404, detail="Invoice not found")
-    if body.amount <= 0:
-        raise HTTPException(status_code=400, detail="Amount must be positive")
-
-    is_admin = user.role == UserRole.ADMIN
-    if not is_admin:
-        tenancy = db.get(Tenancy, inv.tenancy_id)
-        if not tenancy or tenancy.user_id != user.id:
-            raise HTTPException(status_code=403, detail="Forbidden")
-
-    p = RentPayment(
-        invoice_id=invoice_id,
+    return _process_payment_submission(
+        db=db,
+        inv=inv,
+        user=user,
         amount=body.amount,
         method=body.method,
-        status=PaymentStatus.VERIFIED if is_admin else PaymentStatus.PENDING,
-        sender_phone=body.sender_phone.strip(),
-        transaction_ref=body.transaction_ref.strip() or body.method.value,
-        recorded_by_user_id=user.id,
+        transaction_ref=body.transaction_ref,
+        sender_phone=body.sender_phone,
+        client_request_id=body.client_request_id,
     )
-    db.add(p)
-    db.commit()
-    trigger_ws_broadcast(user.building_id, "payment_updated")
-    return {"status": "ok", "payment_status": p.status.value}
+
+
+@app.post("/rent/self-pay")
+def member_self_pay(
+    body: SelfPayIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    building = _ensure_user_building(db, user)
+    tenancy = (
+        db.query(Tenancy)
+        .filter(Tenancy.building_id == building.id, Tenancy.user_id == user.id)
+        .order_by(Tenancy.is_active.desc(), Tenancy.created_at.desc())
+        .with_for_update()
+        .first()
+    )
+    if not tenancy:
+        raise HTTPException(status_code=404, detail="Active tenancy not found")
+    target_month = body.month.strip() or current_month()
+    _ensure_invoice(db, building.id, tenancy, target_month)
+    db.flush()
+    inv = (
+        db.query(RentInvoice)
+        .filter(RentInvoice.tenancy_id == tenancy.id, RentInvoice.month == target_month)
+        .first()
+    )
+    if not inv:
+        raise HTTPException(status_code=500, detail="Could not prepare monthly invoice")
+    return _process_payment_submission(
+        db=db,
+        inv=inv,
+        user=user,
+        amount=body.amount,
+        method=body.method,
+        transaction_ref=body.transaction_ref,
+        sender_phone=body.sender_phone,
+        client_request_id=body.client_request_id,
+    )
 
 
 @app.post("/rent/payments/{payment_id}/approve")

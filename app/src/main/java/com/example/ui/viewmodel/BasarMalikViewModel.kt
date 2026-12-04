@@ -619,27 +619,92 @@ class BasarMalikViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private val _isSubmittingPayment = MutableStateFlow(false)
+    val isSubmittingPayment: StateFlow<Boolean> = _isSubmittingPayment
+
+    private fun mapPaymentError(err: Throwable, s: AppStrings): String {
+        val raw = err.message?.takeIf { it.isNotBlank() } ?: BackendApiService.extractErrorDetail(err)
+        return when (raw.trim().uppercase()) {
+            "TRX_REQUIRED" -> s.trxRequiredError
+            "TRX_ALREADY_USED" -> s.trxAlreadyUsedError
+            "BACKEND_OUTDATED" -> s.backendOutdatedError
+            else -> BackendApiService.extractErrorDetail(err).takeIf { it != "Network error" } ?: raw
+        }
+    }
+
     fun recordPayment(
         invoiceId: Long,
         amount: Long,
         method: PaymentMethod,
         transactionRef: String,
         senderPhone: String = "",
-        onSuccess: () -> Unit
+        clientRequestId: String? = null,
+        onResult: (Boolean, String?) -> Unit
     ) {
         val actor = (authState.value as? AuthUiState.Authenticated)?.user ?: return
+        if (_isSubmittingPayment.value) return
         viewModelScope.launch {
-            repository.recordPayment(actor.id, invoiceId, amount, method, transactionRef, senderPhone)
-                .onSuccess {
+            _isSubmittingPayment.value = true
+            try {
+                repository.recordPayment(
+                    actorId = actor.id,
+                    invoiceId = invoiceId,
+                    amount = amount,
+                    method = method,
+                    transactionRef = transactionRef,
+                    senderPhone = senderPhone,
+                    clientRequestId = clientRequestId
+                ).onSuccess {
                     val msg = if (actor.role == UserRole.ADMIN) {
                         "Recorded payment of ${DateUtils.formatBdt(amount)}"
                     } else {
                         strings.value.paymentSubmittedForApproval
                     }
                     _snackbarEvents.tryEmit(msg)
-                    onSuccess()
+                    onResult(true, null)
+                }.onFailure { err ->
+                    val mapped = mapPaymentError(err, strings.value)
+                    _snackbarEvents.tryEmit(mapped)
+                    onResult(false, mapped)
                 }
-                .onFailure { _snackbarEvents.tryEmit(BackendApiService.extractErrorDetail(it)) }
+            } finally {
+                _isSubmittingPayment.value = false
+            }
+        }
+    }
+
+    fun submitMemberPaymentForSelectedMonth(
+        amount: Long,
+        method: PaymentMethod,
+        transactionRef: String,
+        senderPhone: String = "",
+        clientRequestId: String? = null,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        val actor = (authState.value as? AuthUiState.Authenticated)?.user ?: return
+        if (_isSubmittingPayment.value) return
+        viewModelScope.launch {
+            _isSubmittingPayment.value = true
+            try {
+                repository.submitMemberPaymentForMonth(
+                    actorId = actor.id,
+                    month = _selectedMonth.value,
+                    amount = amount,
+                    method = method,
+                    transactionRef = transactionRef,
+                    senderPhone = senderPhone,
+                    clientRequestId = clientRequestId
+                ).onSuccess {
+                    _snackbarEvents.tryEmit(strings.value.paymentSubmittedForApproval)
+                    onResult(true, null)
+                }.onFailure { err ->
+                    val mapped = mapPaymentError(err, strings.value)
+                    _snackbarEvents.tryEmit(mapped)
+                    onResult(false, mapped)
+                }
+            } finally {
+                _isSubmittingPayment.value = false
+            }
         }
     }
 

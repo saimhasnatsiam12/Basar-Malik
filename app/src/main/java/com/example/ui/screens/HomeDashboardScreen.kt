@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -267,7 +268,17 @@ fun HomeDashboardScreen(
                     EmptyStateCard(
                         icon = Icons.Default.ReceiptLong,
                         title = strings.noInvoicesTitle,
-                        subtitle = DateUtils.formatMonthDisplay(selectedMonth, isBengali)
+                        subtitle = DateUtils.formatMonthDisplay(selectedMonth, isBengali),
+                        action = {
+                            Button(
+                                onClick = onNavigateToRent,
+                                modifier = Modifier.testTag("tenant_home_pay_btn")
+                            ) {
+                                Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(strings.submitMonthlyPaymentBtn)
+                            }
+                        }
                     )
                 } else {
                     Card(
@@ -324,6 +335,17 @@ fun HomeDashboardScreen(
                                         color = if (myInvoice.balanceRemaining > 0) MaterialTheme.colorScheme.error else Color(0xFF15803D)
                                     )
                                 }
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Button(
+                                onClick = onNavigateToRent,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("tenant_home_submit_trx_btn")
+                            ) {
+                                Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(strings.submitPaymentProofBtn)
                             }
                         }
                     }

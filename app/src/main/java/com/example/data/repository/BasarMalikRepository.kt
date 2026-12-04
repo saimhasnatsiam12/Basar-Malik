@@ -34,6 +34,7 @@ import com.example.data.remote.PaymentAccountsRequest
 import com.example.data.remote.PinMessageRequest
 import com.example.data.remote.ReasonRequest
 import com.example.data.remote.ResetPasswordRequest
+import com.example.data.remote.SelfPayRequest
 import com.example.data.remote.SetupAdminRequest
 import com.example.data.remote.SyncStateResponse
 import com.example.data.remote.UpdateInvoiceRequest
@@ -47,7 +48,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import retrofit2.HttpException
 import kotlin.random.Random
 
 sealed class AuthResult {
@@ -66,6 +70,10 @@ class BasarMalikRepository(
     private val rentDao = db.rentDao()
     private val chatDao = db.chatDao()
     private val noticeDao = db.noticeDao()
+
+    private val paymentMutex = Mutex()
+    private val processedPaymentReqIds = mutableSetOf<String>()
+    private val genericTrxPlaceholders = setOf("CASH", "BKASH", "NAGAD", "ROCKET", "BANK")
 
     fun observeAdminExists(): Flow<Boolean> = userDao.observeAdmin().combine(flowOf(Unit)) { admin, _ ->
         admin != null
@@ -1001,28 +1009,96 @@ class BasarMalikRepository(
         return Result.success(Unit)
     }
 
+    private fun validateTrxSyntax(
+        isAdmin: Boolean,
+        method: PaymentMethod,
+        rawTransactionRef: String
+    ): Result<String> {
+        val cleanTrx = rawTransactionRef.trim().uppercase()
+        if (!isAdmin && method != PaymentMethod.CASH) {
+            if (cleanTrx.length < 4 || cleanTrx in genericTrxPlaceholders) {
+                return Result.failure(IllegalArgumentException("TRX_REQUIRED"))
+            }
+        }
+        return Result.success(cleanTrx)
+    }
+
+    private suspend fun insertLocalPaymentGuarded(
+        actorId: Long,
+        isAdmin: Boolean,
+        invoiceId: Long,
+        amount: Long,
+        method: PaymentMethod,
+        cleanTrx: String,
+        senderPhone: String,
+        reqId: String?
+    ): Result<Unit> {
+        if (cleanTrx.isNotBlank() && cleanTrx !in genericTrxPlaceholders) {
+            val dup = rentDao.findActivePaymentByTrx(cleanTrx)
+            if (dup != null) {
+                return Result.failure(IllegalStateException("TRX_ALREADY_USED"))
+            }
+        }
+        val finalTrx = cleanTrx.ifBlank { method.name }
+        val cutoff = System.currentTimeMillis() - 30_000L
+        val rapidDup = rentDao.findRecentMatchingPayment(
+            invoiceId = invoiceId,
+            recordedByUserId = actorId,
+            amount = amount,
+            method = method,
+            transactionRef = finalTrx,
+            cutoffMillis = cutoff
+        )
+        if (rapidDup != null) {
+            if (reqId != null) processedPaymentReqIds.add(reqId)
+            return Result.success(Unit)
+        }
+        val payment = RentPaymentEntity(
+            invoiceId = invoiceId,
+            amount = amount,
+            method = method,
+            status = if (isAdmin) PaymentStatus.VERIFIED else PaymentStatus.PENDING,
+            senderPhone = senderPhone.trim(),
+            transactionRef = finalTrx,
+            recordedByUserId = actorId
+        )
+        rentDao.insertPayment(payment)
+        if (reqId != null) processedPaymentReqIds.add(reqId)
+        return Result.success(Unit)
+    }
+
     suspend fun recordPayment(
         actorId: Long,
         invoiceId: Long,
         amount: Long,
         method: PaymentMethod,
         transactionRef: String,
-        senderPhone: String = ""
-    ): Result<Unit> {
+        senderPhone: String = "",
+        clientRequestId: String? = null
+    ): Result<Unit> = paymentMutex.withLock {
+        val reqId = clientRequestId?.trim()?.takeIf { it.isNotEmpty() }
+        if (reqId != null && reqId in processedPaymentReqIds) {
+            return@withLock Result.success(Unit)
+        }
+
         val actor = userDao.getById(actorId)
-            ?: return Result.failure(IllegalStateException("Unauthorized"))
+            ?: return@withLock Result.failure(IllegalStateException("Unauthorized"))
         if (!actor.isActive) {
-            return Result.failure(IllegalStateException("Account inactive"))
+            return@withLock Result.failure(IllegalStateException("Account inactive"))
         }
         if (amount <= 0L) {
-            return Result.failure(IllegalArgumentException("Payment amount must be positive"))
+            return@withLock Result.failure(IllegalArgumentException("Payment amount must be positive"))
         }
 
         val isAdmin = actor.role == UserRole.ADMIN
+        val cleanTrx = validateTrxSyntax(isAdmin, method, transactionRef).getOrElse {
+            return@withLock Result.failure(it)
+        }
+
         val remote = getRemoteContext()
         if (remote != null) {
             val (api, bearer) = remote
-            return withContext(Dispatchers.IO) {
+            return@withLock withContext(Dispatchers.IO) {
                 runCatching {
                     api.createPayment(
                         bearer,
@@ -1030,28 +1106,109 @@ class BasarMalikRepository(
                         CreatePaymentRequest(
                             amount = amount,
                             method = method.name,
-                            transaction_ref = transactionRef.trim().ifBlank { method.name },
-                            sender_phone = senderPhone.trim()
+                            transaction_ref = cleanTrx.ifBlank { method.name },
+                            sender_phone = senderPhone.trim(),
+                            client_request_id = reqId
                         )
                     )
+                    if (reqId != null) processedPaymentReqIds.add(reqId)
                     applySnapshotToRoom(api.getSyncState(bearer))
+                }.recoverCatching { err ->
+                    val detail = BackendApiService.extractErrorDetail(err)
+                    throw IllegalStateException(detail, err)
                 }
             }
         }
 
         rentDao.getInvoiceById(invoiceId)
-            ?: return Result.failure(IllegalArgumentException("Invoice not found"))
-        val payment = RentPaymentEntity(
+            ?: return@withLock Result.failure(IllegalArgumentException("Invoice not found"))
+        return@withLock insertLocalPaymentGuarded(
+            actorId = actorId,
+            isAdmin = isAdmin,
             invoiceId = invoiceId,
             amount = amount,
             method = method,
-            status = if (isAdmin) PaymentStatus.VERIFIED else PaymentStatus.PENDING,
-            senderPhone = senderPhone.trim(),
-            transactionRef = transactionRef.trim().ifBlank { method.name },
-            recordedByUserId = actorId
+            cleanTrx = cleanTrx,
+            senderPhone = senderPhone,
+            reqId = reqId
         )
-        rentDao.insertPayment(payment)
-        return Result.success(Unit)
+    }
+
+    suspend fun submitMemberPaymentForMonth(
+        actorId: Long,
+        month: String,
+        amount: Long,
+        method: PaymentMethod,
+        transactionRef: String,
+        senderPhone: String = "",
+        clientRequestId: String? = null
+    ): Result<Unit> = paymentMutex.withLock {
+        val reqId = clientRequestId?.trim()?.takeIf { it.isNotEmpty() }
+        if (reqId != null && reqId in processedPaymentReqIds) {
+            return@withLock Result.success(Unit)
+        }
+
+        val actor = userDao.getById(actorId)
+            ?: return@withLock Result.failure(IllegalStateException("Unauthorized"))
+        if (!actor.isActive) {
+            return@withLock Result.failure(IllegalStateException("Account inactive"))
+        }
+        if (amount <= 0L) {
+            return@withLock Result.failure(IllegalArgumentException("Payment amount must be positive"))
+        }
+
+        val isAdmin = actor.role == UserRole.ADMIN
+        val cleanTrx = validateTrxSyntax(isAdmin, method, transactionRef).getOrElse {
+            return@withLock Result.failure(it)
+        }
+
+        val remote = getRemoteContext()
+        if (remote != null) {
+            val (api, bearer) = remote
+            return@withLock withContext(Dispatchers.IO) {
+                runCatching {
+                    api.selfPay(
+                        bearer,
+                        SelfPayRequest(
+                            month = month,
+                            amount = amount,
+                            method = method.name,
+                            transaction_ref = cleanTrx.ifBlank { method.name },
+                            sender_phone = senderPhone.trim(),
+                            client_request_id = reqId
+                        )
+                    )
+                    if (reqId != null) processedPaymentReqIds.add(reqId)
+                    applySnapshotToRoom(api.getSyncState(bearer))
+                }.recoverCatching { err ->
+                    if (err is HttpException && err.code() == 404) {
+                        val detail = BackendApiService.extractErrorDetail(err)
+                        if (detail.equals("Not Found", ignoreCase = true)) {
+                            throw IllegalStateException("BACKEND_OUTDATED", err)
+                        }
+                        throw IllegalStateException(detail, err)
+                    }
+                    throw IllegalStateException(BackendApiService.extractErrorDetail(err), err)
+                }
+            }
+        }
+
+        val tenancy = tenancyDao.getLatestTenancyForUser(actorId)
+            ?: return@withLock Result.failure(IllegalStateException("Active flat tenancy not found"))
+        ensureInvoiceForTenancy(tenancy, month)
+        val invoice = rentDao.getInvoiceByTenancyAndMonth(tenancy.id, month)
+            ?: return@withLock Result.failure(IllegalStateException("Could not prepare monthly invoice"))
+
+        return@withLock insertLocalPaymentGuarded(
+            actorId = actorId,
+            isAdmin = isAdmin,
+            invoiceId = invoice.id,
+            amount = amount,
+            method = method,
+            cleanTrx = cleanTrx,
+            senderPhone = senderPhone,
+            reqId = reqId
+        )
     }
 
     suspend fun approvePayment(actorId: Long, paymentId: Long): Result<Unit> {

@@ -38,6 +38,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -75,6 +76,7 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.InvoiceStatusBadge
 import com.example.ui.components.MonthPickerBar
 import com.example.ui.theme.MonoFontFamily
+import java.util.UUID
 
 @Composable
 fun RentScreen(
@@ -103,7 +105,16 @@ fun RentScreen(
         method: PaymentMethod,
         txRef: String,
         senderPhone: String,
-        onDone: () -> Unit
+        clientRequestId: String,
+        onResult: (Boolean, String?) -> Unit
+    ) -> Unit,
+    onSubmitSelfPayment: (
+        amount: Long,
+        method: PaymentMethod,
+        txRef: String,
+        senderPhone: String,
+        clientRequestId: String,
+        onResult: (Boolean, String?) -> Unit
     ) -> Unit,
     onApprovePayment: (paymentId: Long) -> Unit,
     onRejectPayment: (paymentId: Long, reason: String, onDone: () -> Unit) -> Unit,
@@ -116,6 +127,7 @@ fun RentScreen(
     val isAdmin = currentUser.role == UserRole.ADMIN
     var showAccountsDialog by remember { mutableStateOf(false) }
     var paymentTarget by remember { mutableStateOf<InvoiceWithDetails?>(null) }
+    var showSelfPayDialog by remember { mutableStateOf(false) }
     var utilityTarget by remember { mutableStateOf<InvoiceWithDetails?>(null) }
     var editAmountTarget by remember { mutableStateOf<InvoiceWithDetails?>(null) }
     var reversalTarget by remember { mutableStateOf<RentPaymentEntity?>(null) }
@@ -173,16 +185,25 @@ fun RentScreen(
                         icon = Icons.Default.ReceiptLong,
                         title = strings.noInvoicesTitle,
                         subtitle = strings.noInvoicesHint,
-                        action = if (isAdmin) {
-                            {
+                        action = {
+                            if (isAdmin) {
                                 Button(
                                     onClick = onGenerateMonthInvoices,
                                     modifier = Modifier.testTag("generate_invoices_empty_btn")
                                 ) {
                                     Text(strings.generateMonthInvoices)
                                 }
+                            } else {
+                                Button(
+                                    onClick = { showSelfPayDialog = true },
+                                    modifier = Modifier.testTag("member_self_pay_empty_btn")
+                                ) {
+                                    Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(strings.submitMonthlyPaymentBtn)
+                                }
                             }
-                        } else null
+                        }
                     )
                 }
             } else {
@@ -219,14 +240,38 @@ fun RentScreen(
     paymentTarget?.let { target ->
         RecordPaymentDialog(
             details = target,
+            currentUser = currentUser,
+            selectedMonth = selectedMonth,
+            isBengali = isBengali,
             profile = buildingProfile,
             isAdmin = isAdmin,
             strings = strings,
             onCopied = onShowMessage,
             onDismiss = { paymentTarget = null },
-            onConfirm = { amount, method, ref, senderPhone ->
-                onRecordPayment(target.invoice.id, amount, method, ref, senderPhone) {
-                    paymentTarget = null
+            onConfirm = { amount, method, ref, senderPhone, clientReqId, onResult ->
+                onRecordPayment(target.invoice.id, amount, method, ref, senderPhone, clientReqId) { ok, err ->
+                    onResult(ok, err)
+                    if (ok) paymentTarget = null
+                }
+            }
+        )
+    }
+
+    if (showSelfPayDialog && !isAdmin) {
+        RecordPaymentDialog(
+            details = null,
+            currentUser = currentUser,
+            selectedMonth = selectedMonth,
+            isBengali = isBengali,
+            profile = buildingProfile,
+            isAdmin = false,
+            strings = strings,
+            onCopied = onShowMessage,
+            onDismiss = { showSelfPayDialog = false },
+            onConfirm = { amount, method, ref, senderPhone, clientReqId, onResult ->
+                onSubmitSelfPayment(amount, method, ref, senderPhone, clientReqId) { ok, err ->
+                    onResult(ok, err)
+                    if (ok) showSelfPayDialog = false
                 }
             }
         )
@@ -468,8 +513,19 @@ private fun InvoiceCard(
                         )
                     }
                 }
-            } else if (details.balanceRemaining > 0L) {
+            } else if (details.balanceRemaining > 0L || details.invoice.amountDue == 0L) {
                 Button(
+                    onClick = onRecordOrSubmitPayment,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("submit_payment_btn_${details.tenancy.flatNumber}")
+                ) {
+                    Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(strings.submitPaymentProofBtn)
+                }
+            } else {
+                OutlinedButton(
                     onClick = onRecordOrSubmitPayment,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -697,24 +753,52 @@ fun methodLabel(method: PaymentMethod, strings: AppStrings): String = when (meth
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RecordPaymentDialog(
-    details: InvoiceWithDetails,
+    details: InvoiceWithDetails?,
+    currentUser: UserEntity,
+    selectedMonth: String,
+    isBengali: Boolean,
     profile: BuildingProfileEntity?,
     isAdmin: Boolean,
     strings: AppStrings,
     onCopied: (String) -> Unit,
     onDismiss: () -> Unit,
-    onConfirm: (amount: Long, method: PaymentMethod, txRef: String, senderPhone: String) -> Unit
+    onConfirm: (
+        amount: Long,
+        method: PaymentMethod,
+        txRef: String,
+        senderPhone: String,
+        clientRequestId: String,
+        onResult: (Boolean, String?) -> Unit
+    ) -> Unit
 ) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     var amountText by remember {
         mutableStateOf(
-            (if (details.balanceRemaining > 0L) details.balanceRemaining else details.invoice.amountDue).toString()
+            if (details != null) {
+                val defaultAmt = if (details.balanceRemaining > 0L) details.balanceRemaining else details.invoice.amountDue
+                if (defaultAmt > 0L) defaultAmt.toString() else ""
+            } else {
+                ""
+            }
         )
     }
     var method by remember { mutableStateOf(PaymentMethod.BKASH) }
-    var senderPhone by remember { mutableStateOf(if (isAdmin) "" else details.tenant.phone) }
+    var senderPhone by remember { mutableStateOf(if (isAdmin) "" else (details?.tenant?.phone ?: currentUser.phone)) }
     var txRef by remember { mutableStateOf("") }
+    var isSubmitting by remember { mutableStateOf(false) }
+    var submitError by remember { mutableStateOf<String?>(null) }
+    var clientRequestId by remember { mutableStateOf(UUID.randomUUID().toString()) }
+
+    val parsedAmount = amountText.toLongOrNull() ?: 0L
+    val cleanTrx = txRef.trim().uppercase()
+    val genericSet = remember { setOf("CASH", "BKASH", "NAGAD", "ROCKET", "BANK") }
+    val trxValid = if (!isAdmin && method != PaymentMethod.CASH) {
+        cleanTrx.length >= 4 && cleanTrx !in genericSet
+    } else {
+        true
+    }
+    val canSubmit = !isSubmitting && parsedAmount > 0L && trxValid
 
     val activeAccountInfo = when (method) {
         PaymentMethod.BKASH -> profile?.bkashNumber?.takeIf { it.isNotBlank() }?.let { "$it (${profile.bkashType})" }
@@ -724,12 +808,14 @@ private fun RecordPaymentDialog(
         PaymentMethod.CASH -> null
     }
 
+    val titleSuffix = details?.tenancy?.flatNumber ?: DateUtils.formatMonthDisplay(selectedMonth, isBengali)
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
         title = {
             Text(
-                text = if (isAdmin) "${strings.recordPayment} (${details.tenancy.flatNumber})"
-                else "${strings.submitPaymentProofBtn} (${details.tenancy.flatNumber})",
+                text = if (isAdmin) "${strings.recordPayment} ($titleSuffix)"
+                else "${strings.submitPaymentProofBtn} ($titleSuffix)",
                 fontWeight = FontWeight.Bold
             )
         },
@@ -739,17 +825,23 @@ private fun RecordPaymentDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = details.tenant.fullName,
+                    text = details?.tenant?.fullName ?: currentUser.fullName,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(
                     value = amountText,
-                    onValueChange = { amountText = it.filter(Char::isDigit) },
+                    onValueChange = {
+                        amountText = it.filter(Char::isDigit)
+                        submitError = null
+                        clientRequestId = UUID.randomUUID().toString()
+                    },
                     label = { Text(strings.amountBdt) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("payment_amount_input")
                 )
                 Text(strings.paymentMethod, style = MaterialTheme.typography.labelMedium)
                 FlowRow(
@@ -759,7 +851,11 @@ private fun RecordPaymentDialog(
                     PaymentMethod.entries.forEach { m ->
                         FilterChip(
                             selected = method == m,
-                            onClick = { method = m },
+                            onClick = {
+                                method = m
+                                submitError = null
+                                clientRequestId = UUID.randomUUID().toString()
+                            },
                             label = { Text(methodLabel(m, strings)) }
                         )
                     }
@@ -821,24 +917,72 @@ private fun RecordPaymentDialog(
 
                 OutlinedTextField(
                     value = txRef,
-                    onValueChange = { txRef = it },
+                    onValueChange = {
+                        txRef = it
+                        submitError = null
+                        clientRequestId = UUID.randomUUID().toString()
+                    },
                     label = { Text(strings.transactionRef) },
                     placeholder = { Text(strings.transactionRefHint) },
+                    supportingText = { Text(strings.trxSingleUseHint) },
+                    isError = !trxValid && txRef.isNotEmpty(),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("payment_trx_input")
                 )
+
+                if (!submitError.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = submitError.orEmpty(),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("payment_error_banner")
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
+                enabled = canSubmit,
+                modifier = Modifier.testTag("confirm_payment_submit_btn"),
                 onClick = {
-                    val amt = amountText.toLongOrNull() ?: 0L
-                    onConfirm(amt, method, txRef, senderPhone)
+                    if (isSubmitting) return@Button
+                    isSubmitting = true
+                    submitError = null
+                    onConfirm(parsedAmount, method, txRef, senderPhone, clientRequestId) { ok, err ->
+                        isSubmitting = false
+                        if (!ok) {
+                            submitError = err
+                        }
+                    }
                 }
-            ) { Text(if (isAdmin) strings.save else strings.send) }
+            ) {
+                if (isSubmitting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(if (isAdmin) strings.save else strings.send)
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(strings.cancel) }
+            TextButton(
+                enabled = !isSubmitting,
+                onClick = onDismiss
+            ) { Text(strings.cancel) }
         }
     )
 }

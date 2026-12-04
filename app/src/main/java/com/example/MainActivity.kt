@@ -377,6 +377,7 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
                                     onGenerateMonthInvoices = vm::generateInvoicesForSelectedMonth,
                                     onSavePaymentAccounts = vm::updatePaymentAccounts,
                                     onRecordPayment = vm::recordPayment,
+                                    onSubmitSelfPayment = vm::submitMemberPaymentForSelectedMonth,
                                     onApprovePayment = vm::approvePayment,
                                     onRejectPayment = vm::rejectPayment,
                                     onReversePayment = vm::reversePayment,

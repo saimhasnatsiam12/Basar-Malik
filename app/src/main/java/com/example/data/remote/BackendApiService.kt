@@ -189,7 +189,16 @@ data class CreatePaymentRequest(
     val amount: Long,
     val method: String,
     val transaction_ref: String,
-    val sender_phone: String = ""
+    val sender_phone: String = "",
+    val client_request_id: String? = null
+)
+data class SelfPayRequest(
+    val month: String,
+    val amount: Long,
+    val method: String,
+    val transaction_ref: String,
+    val sender_phone: String = "",
+    val client_request_id: String? = null
 )
 data class ReasonRequest(val reason: String)
 data class CreateMessageRequest(val channel_type: String, val tenant_user_id: Long?, val content: String)
@@ -270,6 +279,12 @@ interface BackendApiService {
         @Header("Authorization") bearer: String,
         @Path("invoiceId") invoiceId: Long,
         @Body request: CreatePaymentRequest
+    ): StatusResponse
+
+    @POST("rent/self-pay")
+    suspend fun selfPay(
+        @Header("Authorization") bearer: String,
+        @Body request: SelfPayRequest
     ): StatusResponse
 
     @POST("rent/payments/{paymentId}/approve")
