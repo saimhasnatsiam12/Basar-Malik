@@ -1608,6 +1608,11 @@ class BasarMalikRepository(
             noticeDao.observeAllNotices()
         ) { tenancies, invoices, payments, privateMsgs, notices ->
             val active = tenancies.filter { it.isActive }
+            val distinctActiveFlats = active
+                .map { it.flatNumber.trim().uppercase() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .size
             val inactive = tenancies.count { !it.isActive }
             val totalResidents = active.sumOf { it.membersCount }
             val paymentsByInv = payments.groupBy { it.invoiceId }
@@ -1631,7 +1636,7 @@ class BasarMalikRepository(
             val unreadPrivate = privateMsgs.count { !it.isReadByAdmin && it.senderRole == UserRole.TENANT }
 
             BuildingSummary(
-                activeTenantsCount = active.size,
+                activeTenantsCount = distinctActiveFlats,
                 totalResidentsCount = totalResidents,
                 inactiveTenanciesCount = inactive,
                 monthCollected = collected,

@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.Intent
 import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,7 +23,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Apartment
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
@@ -37,10 +40,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -48,6 +52,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +67,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.BuildingProfileEntity
 import com.example.data.model.TenantWithTenancy
@@ -81,12 +87,18 @@ private data class CreatedMemberCredentials(
     val password: String
 )
 
+private data class FlatGroupUi(
+    val flatKey: String,
+    val members: List<TenantWithTenancy>
+)
+
 @Composable
 fun TenantsScreen(
     tenants: List<TenantWithTenancy>,
     buildingProfile: BuildingProfileEntity?,
     backendUrl: String,
     isCloudSynced: Boolean,
+    activeFlatsCount: Int,
     totalResidents: Int,
     searchQuery: String,
     showMovedOut: Boolean,
@@ -128,9 +140,26 @@ fun TenantsScreen(
     var showBuildingQrDialog by remember { mutableStateOf(false) }
     var showLinkCloudDialog by remember { mutableStateOf(false) }
     var createdCredentials by remember { mutableStateOf<CreatedMemberCredentials?>(null) }
+    var selectedMemberForDetails by remember { mutableStateOf<TenantWithTenancy?>(null) }
     var editingTenant by remember { mutableStateOf<TenantWithTenancy?>(null) }
     var resettingPasswordFor by remember { mutableStateOf<TenantWithTenancy?>(null) }
     var endingTenancyTarget by remember { mutableStateOf<TenantWithTenancy?>(null) }
+
+    val flatGroups = remember(tenants) {
+        tenants
+            .groupBy { it.tenancy.flatNumber.trim().uppercase().ifBlank { "-" } }
+            .toSortedMap()
+            .entries
+            .map { (flatKey, members) ->
+                FlatGroupUi(
+                    flatKey = flatKey,
+                    members = members.sortedWith(
+                        compareByDescending<TenantWithTenancy> { it.tenancy.isActive && it.user.isActive }
+                            .thenBy { it.user.fullName.lowercase() }
+                    )
+                )
+            }
+    }
 
     val inviteCode = buildingProfile?.inviteCode?.ifBlank { "BM-0001" } ?: "BM-0001"
     val buildingName = buildingProfile?.buildingName?.ifBlank { strings.appName } ?: strings.appName
@@ -311,10 +340,12 @@ fun TenantsScreen(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "${strings.totalResidents}: $totalResidents ${strings.residentsUnit}",
+                            text = "$activeFlatsCount ${strings.flatsUnit} • $totalResidents ${strings.residentsUnit}",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -341,7 +372,7 @@ fun TenantsScreen(
 
             Spacer(Modifier.height(12.dp))
 
-            if (tenants.isEmpty()) {
+            if (flatGroups.isEmpty()) {
                 EmptyStateCard(
                     icon = Icons.Default.Groups,
                     title = strings.noTenantsTitle,
@@ -349,33 +380,53 @@ fun TenantsScreen(
                 )
             } else {
                 LazyColumn(
+                    modifier = Modifier.testTag("tenants_lazy_list"),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(bottom = 88.dp)
                 ) {
-                    items(tenants, key = { it.tenancy.id }) { item ->
-                        TenantCard(
-                            item = item,
+                    items(flatGroups, key = { it.flatKey }) { group ->
+                        FlatGroupCard(
+                            group = group,
                             strings = strings,
-                            onWhatsApp = {
-                                val url = PhoneUtils.toWhatsAppUrl(item.user.phone)
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
-                                }
-                            },
-                            onCall = {
-                                val tel = PhoneUtils.toTelUri(item.user.phone)
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_DIAL, tel.toUri()))
-                                }
-                            },
-                            onEdit = { editingTenant = item },
-                            onResetPassword = { resettingPasswordFor = item },
-                            onEndTenancy = { endingTenancyTarget = item }
+                            onSelectMember = { item -> selectedMemberForDetails = item }
                         )
                     }
                 }
             }
         }
+    }
+
+    selectedMemberForDetails?.let { selected ->
+        val freshItem = tenants.firstOrNull { it.tenancy.id == selected.tenancy.id } ?: selected
+        MemberDetailsDialog(
+            item = freshItem,
+            strings = strings,
+            onDismiss = { selectedMemberForDetails = null },
+            onWhatsApp = {
+                val url = PhoneUtils.toWhatsAppUrl(freshItem.user.phone)
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+                }
+            },
+            onCall = {
+                val tel = PhoneUtils.toTelUri(freshItem.user.phone)
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_DIAL, tel.toUri()))
+                }
+            },
+            onEdit = {
+                selectedMemberForDetails = null
+                editingTenant = freshItem
+            },
+            onResetPassword = {
+                selectedMemberForDetails = null
+                resettingPasswordFor = freshItem
+            },
+            onEndTenancy = {
+                selectedMemberForDetails = null
+                endingTenancyTarget = freshItem
+            }
+        )
     }
 
     if (showAddDialog) {
@@ -615,9 +666,174 @@ fun TenantsScreen(
 }
 
 @Composable
-private fun TenantCard(
+private fun FlatGroupCard(
+    group: FlatGroupUi,
+    strings: AppStrings,
+    onSelectMember: (TenantWithTenancy) -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("tenant_card_${group.flatKey}"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f))
+    ) {
+        Column {
+            // Flat group header: members sharing the same flat number stay together inside 1 flat card
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primary
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.Apartment,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = group.flatKey,
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "${strings.flatLabel} ${group.flatKey}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surface
+                    ) {
+                        Text(
+                            text = "${group.members.size} ${strings.membersLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            group.members.forEachIndexed { index, item ->
+                if (index > 0) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f),
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    )
+                }
+                CompactMemberRow(
+                    item = item,
+                    strings = strings,
+                    onClick = { onSelectMember(item) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactMemberRow(
     item: TenantWithTenancy,
     strings: AppStrings,
+    onClick: () -> Unit
+) {
+    val active = item.tenancy.isActive && item.user.isActive
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag("tenant_row_${item.user.id}"),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = item.user.fullName,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (!active) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Text(
+                            text = strings.movedOutBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = item.user.phone,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = MonoFontFamily,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = strings.tapForDetailsHint,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1
+            )
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = strings.memberDetailsTitle,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MemberDetailsDialog(
+    item: TenantWithTenancy,
+    strings: AppStrings,
+    onDismiss: () -> Unit,
     onWhatsApp: () -> Unit,
     onCall: () -> Unit,
     onEdit: () -> Unit,
@@ -625,48 +841,29 @@ private fun TenantCard(
     onEndTenancy: () -> Unit
 ) {
     val active = item.tenancy.isActive && item.user.isActive
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("tenant_card_${item.tenancy.flatNumber}"),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f))
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("member_details_dialog"),
+        title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            text = item.tenancy.flatNumber,
-                            fontFamily = MonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text(
-                            text = item.user.fullName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = item.user.phone,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = MonoFontFamily,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.user.fullName,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = item.user.phone,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = MonoFontFamily,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
+                Spacer(Modifier.width(8.dp))
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = if (active) Color(0xFFDCFCE7) else MaterialTheme.colorScheme.surfaceVariant
@@ -680,84 +877,157 @@ private fun TenantCard(
                     )
                 }
             }
-
-            Spacer(Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = "${strings.monthlyRentLabel}: ${DateUtils.formatBdt(item.tenancy.monthlyRent)}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontFamily = MonoFontFamily,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "${strings.membersLabel}: ${item.tenancy.membersCount}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            Text(
-                text = "${strings.moveInDate}: ${item.tenancy.moveInDate}" +
-                    (item.tenancy.moveOutDate?.let { " → $it" } ?: ""),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Spacer(Modifier.height(12.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(
-                    onClick = onWhatsApp,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Chat,
-                        contentDescription = strings.whatsapp,
-                        tint = Color(0xFF15803D),
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(strings.whatsapp, color = Color(0xFF15803D))
-                }
-                OutlinedButton(
-                    onClick = onCall,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Call,
-                        contentDescription = strings.call,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(strings.call)
-                }
-                if (active) {
-                    IconButton(onClick = onEdit) {
-                        Icon(Icons.Default.Edit, contentDescription = strings.editTenant)
-                    }
-                    IconButton(onClick = onResetPassword) {
-                        Icon(Icons.Default.Key, contentDescription = strings.resetPassword)
-                    }
-                    IconButton(onClick = onEndTenancy) {
-                        Icon(
-                            Icons.Default.PersonOff,
-                            contentDescription = strings.endTenancy,
-                            tint = MaterialTheme.colorScheme.error
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DetailInfoRow(label = strings.flatLabel, value = item.tenancy.flatNumber, isMono = true)
+                        DetailInfoRow(
+                            label = strings.monthlyRentLabel,
+                            value = DateUtils.formatBdt(item.tenancy.monthlyRent),
+                            isMono = true
+                        )
+                        DetailInfoRow(
+                            label = strings.membersCount,
+                            value = "${item.tenancy.membersCount} ${strings.residentsUnit}"
+                        )
+                        DetailInfoRow(
+                            label = strings.moveInDate,
+                            value = item.tenancy.moveInDate + (item.tenancy.moveOutDate?.let { " → $it" } ?: ""),
+                            isMono = true
                         )
                     }
                 }
+
+                // Contact buttons: 2 equal-width buttons so WhatsApp always stays cleanly on 1 line
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onWhatsApp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("member_whatsapp_btn"),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Chat,
+                            contentDescription = strings.whatsapp,
+                            tint = Color(0xFF15803D),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = strings.whatsapp,
+                            color = Color(0xFF15803D),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onCall,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("member_call_btn"),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Call,
+                            contentDescription = strings.call,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = strings.call,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (active) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = onEdit,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.edit, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                            FilledTonalButton(
+                                onClick = onResetPassword,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.password, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onEndTenancy,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.PersonOff, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.endTenancy, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("close_member_details_btn")
+            ) {
+                Text(strings.close)
             }
         }
+    )
+}
+
+@Composable
+private fun DetailInfoRow(label: String, value: String, isMono: Boolean = false) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontFamily = if (isMono) MonoFontFamily else MaterialTheme.typography.bodyMedium.fontFamily,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }
 
@@ -781,7 +1051,7 @@ private fun TenantFormDialog(
     var phone by remember { mutableStateOf(initial?.user?.phone ?: "+880") }
     var password by remember { mutableStateOf("") }
     var flatNumber by remember { mutableStateOf(initial?.tenancy?.flatNumber ?: "") }
-    var membersCount by remember { mutableStateOf((initial?.tenancy?.membersCount ?: 3).toString()) }
+    var membersCount by remember { mutableStateOf((initial?.tenancy?.membersCount ?: 1).toString()) }
     var moveInDate by remember { mutableStateOf(initial?.tenancy?.moveInDate ?: DateUtils.todayIso()) }
     var monthlyRent by remember { mutableStateOf((initial?.tenancy?.monthlyRent ?: 15000L).toString()) }
 

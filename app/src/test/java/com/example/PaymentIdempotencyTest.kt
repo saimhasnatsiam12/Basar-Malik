@@ -16,6 +16,7 @@ import com.example.data.repository.BasarMalikRepository
 import com.example.notifications.NotificationHelper
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -216,5 +217,24 @@ class PaymentIdempotencyTest {
         assertEquals(1, payments.size)
         assertEquals(PaymentStatus.PENDING, payments.first().status)
         assertEquals("NGD554433", payments.first().transactionRef)
+    }
+
+    @Test
+    fun `multiple members sharing same flat count as single active flat`() = runBlocking {
+        // Add 3 extra roommates to flat "2A" (setUp already has 1 in "2A" and 1 in "2B")
+        val roommates = listOf("Roommate 1" to "01733333331", "Roommate 2" to "01733333332", "Roommate 3" to "01733333333")
+        roommates.forEachIndexed { idx, (name, phone) ->
+            val uid = db.userDao().insert(
+                UserEntity(fullName = name, phone = "+88$phone", passwordHash = "h", role = UserRole.TENANT)
+            )
+            val flatVariant = if (idx == 0) " 2a " else "2A"
+            db.tenancyDao().insert(
+                TenancyEntity(userId = uid, flatNumber = flatVariant, membersCount = 1, moveInDate = "2026-01-01", monthlyRent = 4000L)
+            )
+        }
+
+        val collected = repo.observeBuildingSummary("2026-12").first()
+        assertEquals(2, collected.activeTenantsCount) // 2A (4 members) + 2B (1 member) = 2 flats
+        assertEquals(8, collected.totalResidentsCount) // 3 + 2 + 1 + 1 + 1 = 8 residents
     }
 }

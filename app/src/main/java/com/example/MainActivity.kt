@@ -361,6 +361,7 @@ fun BasarMalikApp(vm: BasarMalikViewModel = viewModel()) {
                                             buildingProfile = buildingProfile,
                                             backendUrl = backendUrl,
                                             isCloudSynced = isCloudSynced,
+                                            activeFlatsCount = summary?.activeTenantsCount ?: 0,
                                             totalResidents = summary?.totalResidentsCount ?: 0,
                                             searchQuery = searchQuery,
                                             showMovedOut = showMovedOut,

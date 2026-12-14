@@ -22,15 +22,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.Apartment
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material3.AlertDialog
@@ -39,6 +39,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -49,6 +50,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +64,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.BuildingProfileEntity
 import com.example.data.local.RentPaymentEntity
@@ -77,6 +80,11 @@ import com.example.ui.components.InvoiceStatusBadge
 import com.example.ui.components.MonthPickerBar
 import com.example.ui.theme.MonoFontFamily
 import java.util.UUID
+
+private data class RentFlatGroupUi(
+    val flatKey: String,
+    val invoices: List<InvoiceWithDetails>
+)
 
 @Composable
 fun RentScreen(
@@ -126,12 +134,26 @@ fun RentScreen(
 ) {
     val isAdmin = currentUser.role == UserRole.ADMIN
     var showAccountsDialog by remember { mutableStateOf(false) }
+    var selectedInvoiceId by remember { mutableStateOf<Long?>(null) }
     var paymentTarget by remember { mutableStateOf<InvoiceWithDetails?>(null) }
     var showSelfPayDialog by remember { mutableStateOf(false) }
     var utilityTarget by remember { mutableStateOf<InvoiceWithDetails?>(null) }
     var editAmountTarget by remember { mutableStateOf<InvoiceWithDetails?>(null) }
     var reversalTarget by remember { mutableStateOf<RentPaymentEntity?>(null) }
     var rejectTarget by remember { mutableStateOf<RentPaymentEntity?>(null) }
+
+    val flatGroups = remember(invoices) {
+        invoices
+            .groupBy { it.tenancy.flatNumber.trim().uppercase().ifBlank { "-" } }
+            .toSortedMap()
+            .entries
+            .map { (flatKey, list) ->
+                RentFlatGroupUi(
+                    flatKey = flatKey,
+                    invoices = list.sortedBy { it.tenant.fullName.lowercase() }
+                )
+            }
+    }
 
     Column(
         modifier = modifier
@@ -148,6 +170,7 @@ fun RentScreen(
         Spacer(Modifier.height(12.dp))
 
         LazyColumn(
+            modifier = Modifier.testTag("rent_lazy_list"),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(bottom = 28.dp)
         ) {
@@ -207,21 +230,31 @@ fun RentScreen(
                     )
                 }
             } else {
-                items(invoices, key = { it.invoice.id }) { details ->
-                    InvoiceCard(
-                        details = details,
-                        isAdmin = isAdmin,
+                items(flatGroups, key = { it.flatKey }) { group ->
+                    FlatRentGroupCard(
+                        group = group,
                         strings = strings,
-                        onRecordOrSubmitPayment = { paymentTarget = details },
-                        onAddUtility = { utilityTarget = details },
-                        onEditAmountDue = { editAmountTarget = details },
-                        onApprovePayment = onApprovePayment,
-                        onRejectPayment = { p -> rejectTarget = p },
-                        onReversePayment = { p -> reversalTarget = p }
+                        onSelectInvoice = { details -> selectedInvoiceId = details.invoice.id }
                     )
                 }
             }
         }
+    }
+
+    val selectedInvoice = selectedInvoiceId?.let { id -> invoices.firstOrNull { it.invoice.id == id } }
+    selectedInvoice?.let { details ->
+        RentDetailsDialog(
+            details = details,
+            isAdmin = isAdmin,
+            strings = strings,
+            onDismiss = { selectedInvoiceId = null },
+            onRecordOrSubmitPayment = { paymentTarget = details },
+            onAddUtility = { utilityTarget = details },
+            onEditAmountDue = { editAmountTarget = details },
+            onApprovePayment = onApprovePayment,
+            onRejectPayment = { p -> rejectTarget = p },
+            onReversePayment = { p -> reversalTarget = p }
+        )
     }
 
     if (showAccountsDialog && isAdmin) {
@@ -372,10 +405,180 @@ fun RentScreen(
 }
 
 @Composable
-private fun InvoiceCard(
+private fun FlatRentGroupCard(
+    group: RentFlatGroupUi,
+    strings: AppStrings,
+    onSelectInvoice: (InvoiceWithDetails) -> Unit
+) {
+    val pendingInFlat = group.invoices.sumOf { inv ->
+        inv.payments.count { it.status == PaymentStatus.PENDING }
+    }
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("invoice_card_${group.flatKey}"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(
+            1.dp,
+            if (pendingInFlat > 0) Color(0xFFD97706) else MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+        )
+    ) {
+        Column {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primary
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.Apartment,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = group.flatKey,
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "${strings.flatLabel} ${group.flatKey}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (pendingInFlat > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color(0xFFFEF3C7)
+                            ) {
+                                Text(
+                                    text = "$pendingInFlat ${strings.statusPending}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF92400E),
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surface
+                        ) {
+                            Text(
+                                text = "${group.invoices.size} ${strings.membersLabel}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            group.invoices.forEachIndexed { index, details ->
+                if (index > 0) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f),
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    )
+                }
+                CompactRentMemberRow(
+                    details = details,
+                    strings = strings,
+                    onClick = { onSelectInvoice(details) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactRentMemberRow(
+    details: InvoiceWithDetails,
+    strings: AppStrings,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag("rent_row_${details.invoice.id}"),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = details.tenant.fullName,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = details.tenant.phone,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = MonoFontFamily,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = strings.tapForDetailsHint,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1
+            )
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = strings.tapForDetailsHint,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun RentDetailsDialog(
     details: InvoiceWithDetails,
     isAdmin: Boolean,
     strings: AppStrings,
+    onDismiss: () -> Unit,
     onRecordOrSubmitPayment: () -> Unit,
     onAddUtility: () -> Unit,
     onEditAmountDue: () -> Unit,
@@ -384,189 +587,185 @@ private fun InvoiceCard(
     onReversePayment: (RentPaymentEntity) -> Unit
 ) {
     val pendingPayments = details.payments.filter { it.status == PaymentStatus.PENDING }
-    var expanded by remember { mutableStateOf(!isAdmin || pendingPayments.isNotEmpty()) }
     val reversedIds = remember(details.payments) {
         details.payments.mapNotNull { it.reversedPaymentId }.toSet()
     }
 
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("invoice_card_${details.tenancy.flatNumber}"),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(
-            1.dp,
-            if (pendingPayments.isNotEmpty()) Color(0xFFD97706) else MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
-        )
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("rent_details_dialog"),
+        title = {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded },
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = details.tenant.fullName,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = details.tenant.phone,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = MonoFontFamily,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                InvoiceStatusBadge(status = details.computedStatus, strings = strings)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (pendingPayments.isNotEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
+                        color = Color(0xFFFEF3C7),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = details.tenancy.flatNumber,
-                            fontFamily = MonoFontFamily,
+                            text = "${pendingPayments.size} ${strings.pendingVerificationBadge}",
+                            style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            color = Color(0xFF92400E),
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
                     }
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text(
-                            text = details.tenant.fullName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "${strings.dueDateLabel}: ${details.invoice.dueDate}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${strings.flatLabel}: ${details.tenancy.flatNumber}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = MonoFontFamily,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${strings.dueDateLabel}: ${details.invoice.dueDate}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            AmountColumn(label = strings.amountDue, amount = details.invoice.amountDue)
+                            AmountColumn(label = strings.totalPaid, amount = details.totalPaid, color = Color(0xFF15803D))
+                            AmountColumn(
+                                label = strings.remaining,
+                                amount = details.balanceRemaining,
+                                color = if (details.balanceRemaining > 0) MaterialTheme.colorScheme.error else Color(0xFF15803D)
+                            )
+                        }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    InvoiceStatusBadge(status = details.computedStatus, strings = strings)
-                    Spacer(Modifier.width(4.dp))
-                    Icon(
-                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = "Toggle details"
-                    )
-                }
-            }
 
-            if (pendingPayments.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFFFEF3C7)
-                ) {
-                    Text(
-                        text = "${pendingPayments.size} ${strings.pendingVerificationBadge}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF92400E),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                AmountColumn(label = strings.amountDue, amount = details.invoice.amountDue)
-                AmountColumn(label = strings.totalPaid, amount = details.totalPaid, color = Color(0xFF15803D))
-                AmountColumn(
-                    label = strings.remaining,
-                    amount = details.balanceRemaining,
-                    color = if (details.balanceRemaining > 0) MaterialTheme.colorScheme.error else Color(0xFF15803D)
-                )
-            }
-
-            Spacer(Modifier.height(12.dp))
-            if (isAdmin) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                if (isAdmin) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onRecordOrSubmitPayment,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("record_payment_btn_${details.tenancy.flatNumber}")
+                        ) {
+                            Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.recordPayment, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = onAddUtility,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Default.AddCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(strings.addUtilityCharge, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = onEditAmountDue,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("edit_amount_due_btn_${details.tenancy.flatNumber}"),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(strings.edit, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                } else if (details.balanceRemaining > 0L || details.invoice.amountDue == 0L) {
                     Button(
                         onClick = onRecordOrSubmitPayment,
                         modifier = Modifier
-                            .weight(1.2f)
-                            .testTag("record_payment_btn_${details.tenancy.flatNumber}"),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            .fillMaxWidth()
+                            .testTag("submit_payment_btn_${details.tenancy.flatNumber}")
                     ) {
-                        Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(strings.recordPayment)
+                        Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(strings.submitPaymentProofBtn, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
+                } else {
                     OutlinedButton(
-                        onClick = onAddUtility,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                        onClick = onRecordOrSubmitPayment,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("submit_payment_btn_${details.tenancy.flatNumber}")
                     ) {
-                        Icon(Icons.Default.AddCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(strings.addUtilityCharge, maxLines = 1)
-                    }
-                    IconButton(
-                        onClick = onEditAmountDue,
-                        modifier = Modifier.testTag("edit_amount_due_btn_${details.tenancy.flatNumber}")
-                    ) {
-                        Icon(
-                            Icons.Default.Edit,
-                            contentDescription = strings.editAmountDue,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(strings.submitPaymentProofBtn, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                 }
-            } else if (details.balanceRemaining > 0L || details.invoice.amountDue == 0L) {
-                Button(
-                    onClick = onRecordOrSubmitPayment,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("submit_payment_btn_${details.tenancy.flatNumber}")
-                ) {
-                    Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(strings.submitPaymentProofBtn)
-                }
-            } else {
-                OutlinedButton(
-                    onClick = onRecordOrSubmitPayment,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("submit_payment_btn_${details.tenancy.flatNumber}")
-                ) {
-                    Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(strings.submitPaymentProofBtn)
-                }
-            }
-
-            if (expanded) {
-                Spacer(Modifier.height(12.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                Spacer(Modifier.height(10.dp))
 
                 if (details.lineItems.isNotEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                     Text(
                         text = strings.lineItemsTitle,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    Spacer(Modifier.height(4.dp))
-                    details.lineItems.forEach { item ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(item.label, style = MaterialTheme.typography.bodySmall)
-                            Text(
-                                DateUtils.formatBdt(item.amount),
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = MonoFontFamily
-                            )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        details.lineItems.forEach { item ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(item.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    DateUtils.formatBdt(item.amount),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = MonoFontFamily
+                                )
+                            }
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
                 }
 
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
@@ -576,7 +775,6 @@ private fun InvoiceCard(
                         fontWeight = FontWeight.Bold
                     )
                 }
-                Spacer(Modifier.height(6.dp))
 
                 if (details.payments.isEmpty()) {
                     Text(
@@ -696,7 +894,7 @@ private fun InvoiceCard(
                                             ) {
                                                 Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(4.dp))
-                                                Text(strings.approveBtn, style = MaterialTheme.typography.labelMedium)
+                                                Text(strings.approveBtn, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                                             }
                                             OutlinedButton(
                                                 onClick = { onRejectPayment(payment) },
@@ -710,7 +908,7 @@ private fun InvoiceCard(
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                                 Spacer(Modifier.width(4.dp))
-                                                Text(strings.rejectBtn, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
+                                                Text(strings.rejectBtn, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                                             }
                                         }
                                     }
@@ -720,8 +918,16 @@ private fun InvoiceCard(
                     }
                 }
             }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("close_rent_details_btn")
+            ) {
+                Text(strings.close)
+            }
         }
-    }
+    )
 }
 
 @Composable

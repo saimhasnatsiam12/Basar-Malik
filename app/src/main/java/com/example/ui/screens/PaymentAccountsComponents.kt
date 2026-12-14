@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -18,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
@@ -48,6 +50,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.BuildingProfileEntity
 import com.example.i18n.AppStrings
@@ -74,35 +77,67 @@ fun PaymentAccountsCard(
     val hasRocket = !profile?.rocketNumber.isNullOrBlank()
     val hasBank = !profile?.bankDetails.isNullOrBlank()
     val hasAny = hasBkash || hasNagad || hasRocket || hasBank
+    var showAccountsDetailDialog by remember { mutableStateOf(false) }
+
+    val configuredNames = remember(profile, strings) {
+        buildList {
+            if (!profile?.bkashNumber.isNullOrBlank()) add(strings.methodBkash)
+            if (!profile?.nagadNumber.isNullOrBlank()) add(strings.methodNagad)
+            if (!profile?.rocketNumber.isNullOrBlank()) add(strings.methodRocket)
+            if (!profile?.bankDetails.isNullOrBlank()) add(strings.methodBank)
+        }.joinToString(" • ")
+    }
 
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .clickable { showAccountsDetailDialog = true }
             .testTag("payment_accounts_card"),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Icon(
-                        imageVector = Icons.Default.AccountBalanceWallet,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.Default.AccountBalanceWallet,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column {
                     Text(
                         text = strings.paymentNumbersTitle,
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (hasAny) {
+                            "$configuredNames • ${strings.tapForDetailsHint}"
+                        } else {
+                            if (isAdmin) strings.noPaymentNumbersAdminHint else strings.noPaymentNumbersTenantHint
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasAny) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+            Spacer(Modifier.width(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 if (isAdmin) {
                     OutlinedButton(
                         onClick = onEditAccounts,
@@ -113,69 +148,120 @@ fun PaymentAccountsCard(
                         Spacer(Modifier.width(4.dp))
                         Text(
                             text = if (hasAny) strings.edit else strings.setupPaymentNumbersBtn,
-                            style = MaterialTheme.typography.labelMedium
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
-                }
-            }
-
-            if (!hasAny) {
-                Text(
-                    text = if (isAdmin) strings.noPaymentNumbersAdminHint else strings.noPaymentNumbersTenantHint,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                if (hasBkash) {
-                    WalletAccountRow(
-                        label = strings.methodBkash,
-                        accountType = profile?.bkashType ?: "Personal",
-                        number = profile?.bkashNumber.orEmpty(),
-                        accent = BkashColor,
-                        onCopy = {
-                            clipboard.setText(AnnotatedString(profile?.bkashNumber.orEmpty()))
-                            onCopied("${strings.methodBkash} ${strings.copiedLabel}")
-                        }
-                    )
-                }
-                if (hasNagad) {
-                    WalletAccountRow(
-                        label = strings.methodNagad,
-                        accountType = profile?.nagadType ?: "Personal",
-                        number = profile?.nagadNumber.orEmpty(),
-                        accent = NagadColor,
-                        onCopy = {
-                            clipboard.setText(AnnotatedString(profile?.nagadNumber.orEmpty()))
-                            onCopied("${strings.methodNagad} ${strings.copiedLabel}")
-                        }
-                    )
-                }
-                if (hasRocket) {
-                    WalletAccountRow(
-                        label = strings.methodRocket,
-                        accountType = profile?.rocketType ?: "Personal",
-                        number = profile?.rocketNumber.orEmpty(),
-                        accent = RocketColor,
-                        onCopy = {
-                            clipboard.setText(AnnotatedString(profile?.rocketNumber.orEmpty()))
-                            onCopied("${strings.methodRocket} ${strings.copiedLabel}")
-                        }
-                    )
-                }
-                if (hasBank) {
-                    WalletAccountRow(
-                        label = strings.methodBank,
-                        accountType = "",
-                        number = profile?.bankDetails.orEmpty(),
-                        accent = BankColor,
-                        onCopy = {
-                            clipboard.setText(AnnotatedString(profile?.bankDetails.orEmpty()))
-                            onCopied("${strings.methodBank} ${strings.copiedLabel}")
-                        }
+                } else {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = strings.tapForDetailsHint,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
         }
+    }
+
+    if (showAccountsDetailDialog) {
+        AlertDialog(
+            onDismissRequest = { showAccountsDetailDialog = false },
+            modifier = Modifier.testTag("payment_accounts_dialog"),
+            title = {
+                Text(
+                    text = strings.paymentNumbersTitle,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (!hasAny) {
+                        Text(
+                            text = if (isAdmin) strings.noPaymentNumbersAdminHint else strings.noPaymentNumbersTenantHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        if (hasBkash) {
+                            WalletAccountRow(
+                                label = strings.methodBkash,
+                                accountType = profile?.bkashType ?: "Personal",
+                                number = profile?.bkashNumber.orEmpty(),
+                                accent = BkashColor,
+                                onCopy = {
+                                    clipboard.setText(AnnotatedString(profile?.bkashNumber.orEmpty()))
+                                    onCopied("${strings.methodBkash} ${strings.copiedLabel}")
+                                }
+                            )
+                        }
+                        if (hasNagad) {
+                            WalletAccountRow(
+                                label = strings.methodNagad,
+                                accountType = profile?.nagadType ?: "Personal",
+                                number = profile?.nagadNumber.orEmpty(),
+                                accent = NagadColor,
+                                onCopy = {
+                                    clipboard.setText(AnnotatedString(profile?.nagadNumber.orEmpty()))
+                                    onCopied("${strings.methodNagad} ${strings.copiedLabel}")
+                                }
+                            )
+                        }
+                        if (hasRocket) {
+                            WalletAccountRow(
+                                label = strings.methodRocket,
+                                accountType = profile?.rocketType ?: "Personal",
+                                number = profile?.rocketNumber.orEmpty(),
+                                accent = RocketColor,
+                                onCopy = {
+                                    clipboard.setText(AnnotatedString(profile?.rocketNumber.orEmpty()))
+                                    onCopied("${strings.methodRocket} ${strings.copiedLabel}")
+                                }
+                            )
+                        }
+                        if (hasBank) {
+                            WalletAccountRow(
+                                label = strings.methodBank,
+                                accountType = "",
+                                number = profile?.bankDetails.orEmpty(),
+                                accent = BankColor,
+                                onCopy = {
+                                    clipboard.setText(AnnotatedString(profile?.bankDetails.orEmpty()))
+                                    onCopied("${strings.methodBank} ${strings.copiedLabel}")
+                                }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showAccountsDetailDialog = false },
+                    modifier = Modifier.testTag("close_payment_accounts_dialog_btn")
+                ) {
+                    Text(strings.close)
+                }
+            },
+            dismissButton = if (isAdmin) {
+                {
+                    TextButton(
+                        onClick = {
+                            showAccountsDetailDialog = false
+                            onEditAccounts()
+                        }
+                    ) {
+                        Text(if (hasAny) strings.edit else strings.setupPaymentNumbersBtn)
+                    }
+                }
+            } else {
+                null
+            }
+        )
     }
 }
 

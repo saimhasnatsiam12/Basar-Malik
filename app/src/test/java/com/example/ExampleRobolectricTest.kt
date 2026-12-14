@@ -99,6 +99,15 @@ class ExampleRobolectricTest {
 
         composeRule.waitUntil(timeoutMillis = 5000) {
             runCatching {
+                composeRule.onNodeWithTag("save_payment_accounts_btn").assertDoesNotExist()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithTag("payment_accounts_card").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 5000) {
+            runCatching {
+                composeRule.onNodeWithTag("payment_accounts_dialog").assertExists()
                 composeRule.onNodeWithText("+8801711111111").assertExists()
                 composeRule.onNodeWithText("+8801822222222").assertExists()
                 composeRule.onNodeWithText("+8801933333333").assertExists()
